@@ -6,7 +6,7 @@
 // short, a platform gone quiet, the strategy's check date), the goal against today, a row per platform, the work in the
 // Distribution collection split into what waits on a condition and what is his to do, the people met in public, and
 // the log. Plain data and pure functions with no clock: today and now are always given, made by the page in his zone,
-// so a test can read them without a page.
+// so a test can read them without a page; so is the phase, which the page passes as `PHASE_TWO`.
 //
 // The goal's target and dates, and the pace a platform is kept to, are copies of the strategy the distribution runs
 // follow; when it changes, the runs set each platform's pace again and these constants change in a commit.
@@ -25,6 +25,7 @@ import { summaryLines } from './markdown.js';
  * @typedef {{ product: string, since: string, platforms: Platform[], acts: Act[], truncated: boolean, readings: Reading[],
  *   work: { collection: number | null, threads: WorkThread[] }, log: { number: number, title: string | null } | null }} Room
  * @typedef {{ sev: 'hot' | 'due', kind: string, what: string, why: string, platform: string | null, url: string | null }} Move
+ * @typedef {{ start: string, day: string, checkDay: string }} PhaseTwo
  */
 
 /** The room's address: Stigmer's at the room itself, CapsJump's under it. */
@@ -40,22 +41,33 @@ export function distributionPath(product) {
   return product === 'stigmer' ? DISTRIBUTION_PATH : `${DISTRIBUTION_PATH}/${product}`;
 }
 
-/** The goal Stigmer's distribution runs toward: about ten teams trying it and talking to us, by 15 January. */
+/** The goal Stigmer's distribution runs toward in phase two: about ten teams trying it and talking to us. */
 export const GOAL_TEAMS = 10;
-export const GOAL_START = '2026-11-13';
-export const GOAL_DAY = '2027-01-15';
-/** The day the strategy is looked at again if no buyer has written to us by then. */
-export const CHECK_DAY = '2026-12-13';
 
 /**
- * How far back the room reads: from the goal's start, so its counts see every act since, but never less than five
- * weeks (the pace and a quiet spell need last week whole) and never more than the Worker's 90 days.
+ * Phase two, when that goal runs: the day it starts, the goal's day, and the day the strategy is looked at again if no
+ * buyer has written to us by then. Null while phase one runs: developers try Stigmer and break it before anyone is
+ * asked to buy, so there is no day to count to and no buyer to wait on. Set in a commit when phase one ends.
+ * @type {PhaseTwo | null}
+ */
+export const PHASE_TWO = null;
+
+/** The day the room's reading starts from: the strategy's first act. */
+export const READ_FROM = '2026-11-13';
+
+/** Stigmer's phase one, as the goal strip says it while phase two is not set. */
+export const PHASE_ONE_WORDS =
+  'About twenty developers finish a task, each kind done by someone outside the team without help, and two weeks pass with no bug that stops a task. Then about ten teams.';
+
+/**
+ * How far back the room reads: from the strategy's first act, so its counts see every act since, but never less than
+ * five weeks (the pace and a quiet spell need last week whole) and never more than the Worker's 90 days.
  * @param {string} today
  */
 export function sinceFor(today) {
   const fiveWeeks = addDays(today, -35);
   const furthest = addDays(today, -89);
-  const since = GOAL_START < fiveWeeks ? GOAL_START : fiveWeeks;
+  const since = READ_FROM < fiveWeeks ? READ_FROM : fiveWeeks;
   return since < furthest ? furthest : since;
 }
 
@@ -70,6 +82,7 @@ export const PLATFORM_NAMES = {
   github: 'GitHub',
   whysosuresh: 'whysosuresh.com',
   directories: 'Directories',
+  'in-person': 'In person',
 };
 
 /** A platform's name. @param {string} slug */
@@ -181,6 +194,17 @@ export function pacedThisWeek(acts, platform, today, zone) {
   return acts.filter((act) => act.platform === platform && PACED.has(act.kind) && weekOf(dayIn(act.at, zone)) === week).length;
 }
 
+/**
+ * People met on a platform in a day's ISO week: its events that name a person, each person once. A platform's state
+ * changing is an event too, but it names nobody, so it never counts.
+ * @param {readonly Act[]} acts @param {string} platform @param {string} today @param {string} zone
+ */
+export function metThisWeek(acts, platform, today, zone) {
+  const week = weekOf(today);
+  const people = acts.filter((act) => act.platform === platform && act.kind === 'event' && act.person !== null && weekOf(dayIn(act.at, zone)) === week);
+  return new Set(people.map((act) => act.person?.number)).size;
+}
+
 /** The days a platform kept to a pace may go without an act of ours before it is quiet: twice its gap, rounded up. @param {number} pace */
 export function quietAfter(pace) {
   return Math.ceil((7 / pace) * 2);
@@ -203,14 +227,15 @@ function whoOf(act) {
 
 /**
  * The next moves, worked out from the records in this order: someone waiting on a reply; a platform's day to look
- * again reached; a week's pace short; a platform gone quiet (its pace row then left out); and, for Stigmer, no buyer
- * having written to us by the strategy's check day.
+ * again reached; a week's pace short; a platform gone quiet (its pace row then left out); and, for Stigmer in phase
+ * two, no buyer having written to us by the strategy's check day.
  * @param {Room} room
  * @param {string} today his day, `YYYY-MM-DD`
  * @param {string} zone his zone
+ * @param {PhaseTwo | null} phaseTwo phase two's days, or null while phase one runs
  * @returns {Move[]}
  */
-export function nextMoves(room, today, zone) {
+export function nextMoves(room, today, zone, phaseTwo) {
   /** @type {Move[]} */
   const moves = [];
   for (const act of waitingActs(room.acts)) {
@@ -265,11 +290,11 @@ export function nextMoves(room, today, zone) {
     });
   }
   moves.push(...quiet);
-  if (room.product === 'stigmer' && today >= CHECK_DAY && buyerConversations(room.acts) === 0) {
+  if (room.product === 'stigmer' && phaseTwo !== null && today >= phaseTwo.checkDay && buyerConversations(room.acts) === 0) {
     moves.push({
       sev: 'hot',
       kind: 'goal',
-      what: `No buyer has written to us by ${shortDay(CHECK_DAY)}`,
+      what: `No buyer has written to us by ${shortDay(phaseTwo.checkDay)}`,
       why: 'The strategy is looked at again if this is still none.',
       platform: null,
       url: null,
@@ -310,19 +335,20 @@ export function deltaLine(reading) {
 }
 
 /**
- * Where the goal stands: how far through its time today is, from 0 to 1, and how many days are left.
+ * Where phase two's goal stands: how far through its time today is, from 0 to 1, and how many days are left.
  * @param {string} today
+ * @param {PhaseTwo} phaseTwo
  */
-export function goalTime(today) {
-  const total = daysBetween(GOAL_START, GOAL_DAY);
-  const used = Math.min(Math.max(daysBetween(GOAL_START, today), 0), total);
+export function goalTime(today, phaseTwo) {
+  const total = daysBetween(phaseTwo.start, phaseTwo.day);
+  const used = Math.min(Math.max(daysBetween(phaseTwo.start, today), 0), total);
   return { used: used / total, left: total - used };
 }
 
 /**
  * One row per platform: every platform with a state, then any other the acts name, active first, each with its newest
  * act (an event only when nothing else happened there, the team's never), this week's acts of ours against its pace,
- * and who is waiting there.
+ * the people met there this week, and who is waiting there.
  * @param {Room} room
  * @param {string} today
  * @param {string} zone
@@ -344,6 +370,7 @@ export function platformRows(room, today, zone) {
       // The newest act that is something done or said; a state change only when there is nothing else.
       last: acts.find((act) => act.kind !== 'event') ?? acts[0] ?? null,
       done: pacedThisWeek(room.acts, slug, today, zone),
+      met: metThisWeek(room.acts, slug, today, zone),
       waiting: waiting.filter((act) => act.platform === slug).length,
       acts,
     };
@@ -352,9 +379,16 @@ export function platformRows(room, today, zone) {
   return rows.sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
 }
 
-/** A platform row's pace line: "2 of 3 this week", "1 this week". @param {{ done: number, pace: number | null }} row */
+/**
+ * A platform row's pace line: "2 of 3 this week", "1 this week", and for a platform with no pace where people were met
+ * this week, "3 met this week" ("1 this week · 2 met" when there were acts of ours too).
+ * @param {{ done: number, pace: number | null, met?: number }} row
+ */
 export function paceLine(row) {
-  return row.pace === null ? `${row.done} this week` : `${row.done} of ${row.pace} this week`;
+  if (row.pace !== null) return `${row.done} of ${row.pace} this week`;
+  const met = row.met ?? 0;
+  if (met === 0) return `${row.done} this week`;
+  return row.done === 0 ? `${met} met this week` : `${row.done} this week · ${met} met`;
 }
 
 /** A platform's note and day to look again, as one line. @param {{ note: string | null, until: string | null }} row */

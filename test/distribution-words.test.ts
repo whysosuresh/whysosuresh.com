@@ -1,26 +1,27 @@
 // What distribution's room works out and says (site/app/distribution.js). What it holds: someone who wrote to us
 // waits until an act of ours, a `left` or a `skipped` comes later in the same conversation, never on the team's
 // words; the next moves come in their order (waiting, a day reached, a week's pace short, a platform gone quiet, then
-// Stigmer's check day), a quiet platform's pace row left out, a platform on hold or for later never nagged about its
-// pace; the pace counts only acts of ours others see, in his ISO week and zone; the goal's buyer conversations count
-// each conversation once and the week's peer replies only this week; a reading's newest value and its change since
-// the week before; the goal's time from its start to its day; one row per platform, those with a state first, then
-// any other an act names; the Distribution collection's threads split by their summary's `Waiting on:`; the people
+// Stigmer's check day in phase two, and never while phase one runs), a quiet platform's pace row left out, a platform
+// on hold or for later never nagged about its pace; the pace counts only acts of ours others see, in his ISO week and
+// zone; the goal's buyer conversations count each conversation once and the week's peer replies only this week; a
+// reading's newest value and its change since the week before; phase two's time from its start to its day; one row per
+// platform, those with a state first, then any other an act names, a platform with no pace saying the people met there
+// this week; the Distribution collection's threads split by their summary's `Waiting on:`; the people
 // met in public, the team left out; the team's acts kept apart; how far back the room reads; and the room's
 // addresses.
 
 import { describe, expect, it } from "vitest";
 import {
-  CHECK_DAY,
   DISTRIBUTION_ROUTE,
-  GOAL_DAY,
-  GOAL_START,
+  PHASE_TWO,
+  READ_FROM,
   addDays,
   buyerConversations,
   daysLeftInWeek,
   deltaLine,
   distributionPath,
   goalTime,
+  metThisWeek,
   newestReading,
   nextMoves,
   noteLine,
@@ -37,6 +38,7 @@ import {
   todayLine,
   waitingActs,
   type Act,
+  type PhaseTwo,
   type Platform,
   type Room,
 } from "../site/app/distribution.js";
@@ -44,6 +46,8 @@ import {
 const ZONE = "Asia/Kolkata";
 /** A Wednesday. */
 const TODAY = "2026-11-18";
+/** Phase two as it would be set: the goal's start, its day and the strategy's check day. */
+const PHASE: PhaseTwo = { start: "2026-11-13", day: "2027-01-15", checkDay: "2026-12-13" };
 
 let ids = 0;
 function act(fields: Partial<Act> = {}): Act {
@@ -71,7 +75,7 @@ function platform(fields: Partial<Platform> = {}): Platform {
 }
 
 function room(fields: Partial<Room> = {}): Room {
-  return { product: "stigmer", since: GOAL_START, platforms: [], acts: [], truncated: false, readings: [], work: { collection: 1, threads: [] }, log: null, ...fields };
+  return { product: "stigmer", since: READ_FROM, platforms: [], acts: [], truncated: false, readings: [], work: { collection: 1, threads: [] }, log: null, ...fields };
 }
 
 const THREAD = "https://bsky.app/profile/someone/post/1";
@@ -138,6 +142,7 @@ describe("the next moves", () => {
       }),
       TODAY,
       ZONE,
+      PHASE,
     );
     expect(moves.map((move) => [move.sev, move.kind, move.what])).toEqual([
       ["hot", "reply", "Kiran wrote to you on Bluesky"],
@@ -153,20 +158,25 @@ describe("the next moves", () => {
 
   it("never nags a platform on hold or for later about its pace, nor one whose pace is kept", () => {
     const acts = [1, 2, 3].map((n) => act({ kind: "post", at: `2026-11-1${5 + n}T04:00:00.000Z` }));
-    expect(nextMoves(room({ platforms: [platform({ pace: 3 }), platform({ platform: "reddit", state: "hold", pace: 3 }), platform({ platform: "x", state: "later", pace: 2 })], acts }), TODAY, ZONE)).toEqual([]);
+    expect(nextMoves(room({ platforms: [platform({ pace: 3 }), platform({ platform: "reddit", state: "hold", pace: 3 }), platform({ platform: "x", state: "later", pace: 2 })], acts }), TODAY, ZONE, PHASE)).toEqual([]);
   });
 
   it("says a warming platform's pace but never calls it quiet, and a platform with no act of ours yet", () => {
-    const moves = nextMoves(room({ platforms: [platform({ platform: "hn", state: "warming", pace: 1 }), platform({ platform: "linkedin-page", pace: 1 })] }), TODAY, ZONE);
+    const moves = nextMoves(room({ platforms: [platform({ platform: "hn", state: "warming", pace: 1 }), platform({ platform: "linkedin-page", pace: 1 })] }), TODAY, ZONE, PHASE);
     expect(moves.map((move) => move.what)).toEqual(["Hacker News: 0 of 1 this week", "Company page has had no act of ours"]);
   });
 
-  it("asks Stigmer's question on the check day when no buyer has written, and never for CapsJump", () => {
-    const after = addDays(CHECK_DAY, 1);
-    expect(nextMoves(room(), addDays(CHECK_DAY, -1), ZONE)).toEqual([]);
-    expect(nextMoves(room(), after, ZONE).map((move) => [move.sev, move.what])).toEqual([["hot", "No buyer has written to us by 13 Dec"]]);
-    expect(nextMoves(room({ acts: [act({ kind: "in", audience: "buyer", conversation: THREAD, at: "2026-11-20T00:00:00.000Z" }), act({ kind: "reply", conversation: THREAD, at: "2026-11-21T00:00:00.000Z" })] }), after, ZONE)).toEqual([]);
-    expect(nextMoves(room({ product: "capsjump" }), after, ZONE)).toEqual([]);
+  it("asks Stigmer's question on phase two's check day when no buyer has written, and never for CapsJump", () => {
+    const after = addDays(PHASE.checkDay, 1);
+    expect(nextMoves(room(), addDays(PHASE.checkDay, -1), ZONE, PHASE)).toEqual([]);
+    expect(nextMoves(room(), after, ZONE, PHASE).map((move) => [move.sev, move.what])).toEqual([["hot", "No buyer has written to us by 13 Dec"]]);
+    expect(nextMoves(room({ acts: [act({ kind: "in", audience: "buyer", conversation: THREAD, at: "2026-11-20T00:00:00.000Z" }), act({ kind: "reply", conversation: THREAD, at: "2026-11-21T00:00:00.000Z" })] }), after, ZONE, PHASE)).toEqual([]);
+    expect(nextMoves(room({ product: "capsjump" }), after, ZONE, PHASE)).toEqual([]);
+  });
+
+  it("never asks for a buyer while phase one runs, on any day", () => {
+    expect(PHASE_TWO).toBeNull();
+    for (const day of ["2026-12-13", "2026-12-14", "2027-06-01"]) expect(nextMoves(room(), day, ZONE, PHASE_TWO)).toEqual([]);
   });
 });
 
@@ -195,11 +205,11 @@ describe("the goal", () => {
     expect([deltaLine({ value: 9, before: 7 }), deltaLine({ value: 7, before: 9 }), deltaLine({ value: 3, before: 3 }), deltaLine({ value: 3, before: null })]).toEqual(["+2 wk", "−2 wk", "±0 wk", ""]);
   });
 
-  it("runs its time from its start to its day", () => {
-    expect(goalTime(GOAL_START)).toEqual({ used: 0, left: 63 });
-    expect(goalTime(GOAL_DAY)).toEqual({ used: 1, left: 0 });
-    expect(goalTime("2027-03-01").left).toBe(0);
-    expect(goalTime(TODAY).left).toBe(58);
+  it("runs phase two's time from its start to its day", () => {
+    expect(goalTime(PHASE.start, PHASE)).toEqual({ used: 0, left: 63 });
+    expect(goalTime(PHASE.day, PHASE)).toEqual({ used: 1, left: 0 });
+    expect(goalTime("2027-03-01", PHASE).left).toBe(0);
+    expect(goalTime(TODAY, PHASE).left).toBe(58);
   });
 });
 
@@ -226,8 +236,23 @@ describe("the platform rows", () => {
     expect(rows[0]?.last?.line).toBe("They asked.");
   });
 
+  it("says the people met in person this week, each once, never a state change or last week", () => {
+    const person = { number: 7, name: "Asha" };
+    const acts = [
+      act({ platform: "in-person", kind: "event", person, at: "2026-11-16T09:00:00.000Z", line: "Met at the office." }),
+      act({ platform: "in-person", kind: "event", person, at: "2026-11-17T09:00:00.000Z", line: "Met again." }),
+      act({ platform: "in-person", kind: "event", person: { number: 8, name: "Ravi" }, at: "2026-11-18T09:00:00.000Z", line: "Met at the office." }),
+      act({ platform: "in-person", kind: "event", at: "2026-11-18T10:00:00.000Z", line: "A state changed." }),
+      act({ platform: "in-person", kind: "event", person: { number: 4, name: "Kiran" }, at: "2026-11-10T09:00:00.000Z", line: "Last week." }),
+    ];
+    expect(metThisWeek(acts, "in-person", TODAY, ZONE)).toBe(2);
+    const [row] = platformRows(room({ acts }), TODAY, ZONE);
+    expect([row?.name, row?.done, row?.met, row && paceLine(row)]).toEqual(["In person", 0, 2, "2 met this week"]);
+    expect([paceLine({ done: 1, pace: null, met: 2 }), paceLine({ done: 0, pace: null, met: 0 }), paceLine({ done: 1, pace: 3, met: 2 })]).toEqual(["1 this week · 2 met", "0 this week", "1 of 3 this week"]);
+  });
+
   it("names a slug it knows and shows any other as it is, and says a note with its day", () => {
-    expect([platformName("linkedin-page"), platformName("hn"), platformName("mastodon")]).toEqual(["Company page", "Hacker News", "mastodon"]);
+    expect([platformName("linkedin-page"), platformName("hn"), platformName("mastodon"), platformName("in-person")]).toEqual(["Company page", "Hacker News", "mastodon", "In person"]);
     expect([noteLine({ note: "Posts held back", until: "2026-12-05" }), noteLine({ note: null, until: null })]).toEqual(["Posts held back · look again 5 Dec", ""]);
   });
 });
@@ -269,9 +294,9 @@ describe("the people and the log", () => {
 });
 
 describe("the room's reach and addresses", () => {
-  it("reads from the goal's start, at least five weeks and at most 90 days back", () => {
+  it("reads from the strategy's first act, at least five weeks and at most 90 days back", () => {
     expect(sinceFor(TODAY)).toBe("2026-10-14");
-    expect(sinceFor("2026-12-30")).toBe(GOAL_START);
+    expect(sinceFor("2026-12-30")).toBe(READ_FROM);
     expect(sinceFor("2027-03-01")).toBe("2026-12-02");
   });
 

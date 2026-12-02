@@ -210,11 +210,10 @@ import { PEOPLE_PATH, PERSON_PATH, addressLine, folded, howLine, initials, nameO
 import {
   DISTRIBUTION_PATH,
   DISTRIBUTION_ROUTE,
-  GOAL_DAY,
-  GOAL_START,
   GOAL_TEAMS,
-  CHECK_DAY,
   NOT_COUNTED,
+  PHASE_ONE_WORDS,
+  PHASE_TWO,
   PRODUCTS,
   PRODUCT_NAMES,
   asOfLine,
@@ -2971,7 +2970,7 @@ class Threads {
 
   /** @param {DistributionRoom} room @param {string} today */
   movesSection(room, today) {
-    const moves = nextMoves(room, today, ZONE);
+    const moves = nextMoves(room, today, ZONE, PHASE_TWO);
     const rows = moves.map((move) =>
       el('div', { class: 't-dist-move' }, [
         el('span', { class: 't-dist-sev', 'data-sev': move.sev, title: move.sev === 'hot' ? 'Someone or something is waiting' : 'Due' }),
@@ -3002,34 +3001,43 @@ class Threads {
     const readOn = (read) => (read === null ? 'the weekly run writes it' : `read ${shortDay(dayIn(read.readAt, ZONE))}`);
     const stars = reading('outside_stars');
     const downloads = reading('downloads');
+    /** @param {string} label @param {string} words */
+    const words = (label, words) => el('div', { class: 't-dist-cell' }, [el('div', { class: 't-dist-label' }, [label]), el('p', { class: 't-dist-words' }, [words])]);
+    const phaseTwo = PHASE_TWO;
     let cells;
-    if (room.product === 'stigmer') {
+    if (room.product === 'stigmer' && phaseTwo === null) {
+      cells = [
+        words('Phase one', PHASE_ONE_WORDS),
+        cell('Peer replies', [String(peerRepliesThisWeek(acts, today, ZONE))], ['this week, outside the team']),
+        cell('Outside stars', number(stars, 'stars'), [downloads === null ? readOn(stars) : `${downloads.value} release downloads · ${readOn(stars ?? downloads)}`]),
+      ];
+    } else if (room.product === 'stigmer' && phaseTwo !== null) {
       const teams = reading('teams_trying');
-      const time = goalTime(today);
+      const time = goalTime(today, phaseTwo);
       const bar = el('div', { class: 't-dist-bar', title: 'The bar is teams; the tick is time used' }, [
         el('i', { style: `width: ${Math.min(100, ((teams?.value ?? 0) / GOAL_TEAMS) * 100)}%` }),
         el('span', { class: 't-dist-tick', style: `left: ${Math.round(time.used * 100)}%` }),
       ]);
       cells = [
         cell(
-          `About ${GOAL_TEAMS} teams trying Stigmer and talking to us, by ${shortDay(GOAL_DAY)}`,
+          `About ${GOAL_TEAMS} teams trying Stigmer and talking to us, by ${shortDay(phaseTwo.day)}`,
           teams === null ? [el('small', {}, [NOT_COUNTED])] : [String(teams.value), ' ', el('small', {}, [`of ${GOAL_TEAMS} teams`])],
           [`${time.left} days left · ${teams === null ? 'you give this number in chat' : readOn(teams)}`],
           [bar],
         ),
-        cell('Buyer conversations', [String(buyerConversations(acts))], [`since ${shortDay(GOAL_START)} · looked at again on ${shortDay(CHECK_DAY)} if none`]),
+        cell('Buyer conversations', [String(buyerConversations(acts))], [`since ${shortDay(phaseTwo.start)} · looked at again on ${shortDay(phaseTwo.checkDay)} if none`]),
         cell('Peer replies', [String(peerRepliesThisWeek(acts, today, ZONE))], ['this week, outside the team']),
         cell('Outside stars', number(stars, 'stars'), [downloads === null ? readOn(stars) : `${downloads.value} release downloads · ${readOn(stars ?? downloads)}`]),
       ];
     } else {
       cells = [
-        el('div', { class: 't-dist-cell' }, [el('div', { class: 't-dist-label' }, ["CapsJump's goal"]), el('p', { class: 't-dist-words' }, ['The warm-up: learn how distribution is done. No number is the goal.'])]),
+        words("CapsJump's goal", 'The warm-up: learn how distribution is done. No number is the goal.'),
         cell('Outside stars', number(stars, 'stars'), [readOn(stars)]),
         cell('Outside replies', [String(acts.filter((act) => act.kind === 'in').length)], [`since ${shortDay(room.since)}`]),
         cell('Downloads', number(downloads, 'downloads'), [readOn(downloads)]),
       ];
     }
-    return el('section', { class: 't-section' }, [el('div', { class: 't-section-head' }, [el('h2', {}, ['The goal'])]), el('div', { class: 't-dist-goal' }, cells)]);
+    return el('section', { class: 't-section' }, [el('div', { class: 't-section-head' }, [el('h2', {}, ['The goal'])]), el('div', { class: 't-dist-goal', 'data-cells': String(cells.length) }, cells)]);
   }
 
   /** @param {DistributionRoom} room @param {string} today */
