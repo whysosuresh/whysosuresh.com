@@ -3,7 +3,8 @@
 // /distribution/capsjump, and Today's row): where telling people about Stigmer and CapsJump stands, from the records
 // the recorder sync's runs write (the Worker's src/distribution.ts). Everything the room shows is worked out here from
 // those records, and nothing of it is stored: the next moves (someone waiting on a reply, a day reached, a week's pace
-// short, a platform gone quiet, the strategy's check date), the goal against today, a row per platform, the work in the
+// short, a platform gone quiet, the strategy's check date), the goal against today (in phase one, the developers who
+// finished a task, by kind, from the finishes' origins), a row per platform, the work in the
 // Distribution collection split into what waits on a condition and what is his to do, the people met in public, and
 // the log. Plain data and pure functions with no clock: today and now are always given, made by the page in his zone,
 // so a test can read them without a page; so is the phase, which the page passes as `PHASE_TWO`.
@@ -58,6 +59,70 @@ export const READ_FROM = '2026-11-13';
 /** Stigmer's phase one, as the goal strip says it while phase two is not set. */
 export const PHASE_ONE_WORDS =
   'About twenty developers finish a task, each kind done by someone outside the team without help, and two weeks pass with no bug that stops a task. Then about ten teams.';
+
+/** Phase one's count: about this many developers finish a task, the team included. */
+export const PHASE_ONE_FINISHERS = 20;
+
+/**
+ * The four tasks a developer can finish in phase one, as a finish's origin slugs them, in the order the goal strip
+ * names them, with the strip's words for each.
+ */
+export const FINISH_KINDS = /** @type {const} */ (['tester', 'devops', 'app', 'no-app']);
+export const FINISH_KIND_WORDS = { tester: 'tester', devops: 'DevOps', app: 'with an app', 'no-app': 'without an app' };
+
+/**
+ * A finish's origin, `finish:<thread>:<kind>:<how>`: the person's thread, the task's kind and whether they finished
+ * it on their own (`unaided`) or with the team's help (`helped`). The origin carries the facts because it is the one
+ * field the sync writes for machines; the act's line is prose for people. An origin is unique, so a person who
+ * finishes a second kind of task is a second act.
+ */
+const FINISH_REF = /^finish:([1-9][0-9]*):(tester|devops|app|no-app):(unaided|helped)$/;
+
+/**
+ * @typedef {typeof FINISH_KINDS[number]} FinishKind
+ * @typedef {{ people: number, outside: number, kinds: Record<FinishKind, boolean> }} Finishes
+ */
+
+/**
+ * Phase one's finishes, from the acts whose origin is a finish's (any other origin is not one, and is skipped):
+ * `people`, the distinct people who finished a task, the team included, because the team counts toward the twenty;
+ * `outside`, the same without the team; and `kinds`, for each task, whether someone outside the team finished it on
+ * their own, which is what proves that kind. So it takes the room's acts whole, the team's among them, never the
+ * strip's `outsideTeam` list. A finish counts while the room reads it: the room reads at most 89 days back
+ * (`sinceFor`), so a finish leaves the count 89 days after it was written; a phase one longer than that takes a
+ * weekly reading instead.
+ * @param {readonly Act[]} acts
+ * @returns {Finishes}
+ */
+export function phaseOneFinishes(acts) {
+  /** @type {Set<string>} */
+  const people = new Set();
+  /** @type {Set<string>} */
+  const outside = new Set();
+  /** @type {Record<FinishKind, boolean>} */
+  const kinds = { tester: false, devops: false, app: false, 'no-app': false };
+  for (const act of acts) {
+    const finish = FINISH_REF.exec(act.ref);
+    if (finish === null) continue;
+    // The three groups are required, so a match always holds them; the defaults only satisfy the index type.
+    const [, thread = '', kind = '', how = ''] = finish;
+    people.add(thread);
+    if (act.audience === 'team') continue;
+    outside.add(thread);
+    if (how === 'unaided') kinds[/** @type {FinishKind} */ (kind)] = true;
+  }
+  return { people: people.size, outside: outside.size, kinds };
+}
+
+/**
+ * The finishes cell's line under its number: how many finished from outside the team, then each kind proved or not.
+ * "1 outside the team · unaided: tester ✓ · DevOps – · with an app – · without an app –".
+ * @param {Finishes} finishes
+ */
+export function finishesLine(finishes) {
+  const kinds = FINISH_KINDS.map((kind) => `${FINISH_KIND_WORDS[kind]} ${finishes.kinds[kind] ? '✓' : '–'}`);
+  return `${finishes.outside} outside the team · unaided: ${kinds.join(' · ')}`;
+}
 
 /**
  * How far back the room reads: from the strategy's first act, so its counts see every act since, but never less than

@@ -646,6 +646,8 @@ async function seedDistribution(): Promise<void> {
     { at: hours(20), platform: "reddit", kind: "skipped", line: "A thread on self-hosted agents, dropped: the account is held back." },
     { at: hours(10), platform: "linkedin", kind: "in", audience: "team", person: { name: "Dev Teammate" }, conversation: "https://www.linkedin.com/feed/update/urn:li:activity:2", line: "A teammate liked and shared the post." },
     { at: hours(90), platform: "github", kind: "event", line: "A release went out." },
+    { ref: "finish:1:tester:unaided", at: hours(5), platform: "in-person", kind: "event", audience: "peer", person: { name: "Rhea Kapoor" }, line: "Tried to break the walls between customers, on her own." },
+    { ref: "finish:2:devops:helped", at: hours(6), platform: "in-person", kind: "event", audience: "team", person: { name: "Dev Teammate" }, line: "Self-hosted with Docker Compose, with help." },
     { at: hours(200), product: "capsjump", platform: "reddit", kind: "comment", audience: "community", person: { name: "Priya Nair" }, line: "Answered which browsers it switches between." },
     { at: hours(400), product: "capsjump", platform: "x", kind: "post", line: "Pinned the 24-second demo clip." },
   ];

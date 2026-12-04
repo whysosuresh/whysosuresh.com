@@ -213,6 +213,7 @@ import {
   DISTRIBUTION_ROUTE,
   GOAL_TEAMS,
   NOT_COUNTED,
+  PHASE_ONE_FINISHERS,
   PHASE_ONE_WORDS,
   PHASE_TWO,
   PRODUCTS,
@@ -222,6 +223,7 @@ import {
   dayIn,
   deltaLine,
   distributionPath,
+  finishesLine,
   goalTime,
   kindWords,
   newestReading,
@@ -231,6 +233,7 @@ import {
   paceLine,
   peerRepliesThisWeek,
   peopleMet,
+  phaseOneFinishes,
   platformName,
   platformRows,
   shortDay,
@@ -3016,8 +3019,10 @@ class Threads {
     const phaseTwo = PHASE_TWO;
     let cells;
     if (room.product === 'stigmer' && phaseTwo === null) {
+      const finishes = phaseOneFinishes(room.acts);
       cells = [
         words('Phase one', PHASE_ONE_WORDS),
+        cell('Finished a task', [String(finishes.people), ' ', el('small', {}, [`of about ${PHASE_ONE_FINISHERS}`])], [finishesLine(finishes)]),
         cell('Peer replies', [String(peerRepliesThisWeek(acts, today, ZONE))], ['this week, outside the team']),
         cell('Outside stars', number(stars, 'stars'), [downloads === null ? readOn(stars) : `${downloads.value} release downloads · ${readOn(stars ?? downloads)}`]),
       ];

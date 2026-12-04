@@ -8,12 +8,14 @@
 // an act's handle); a void sets `voided_at` once, and a voided act is in
 // no read and no count; every field outside its shape is refused 400 naming it, and an act over its cap 413; a
 // platform write replaces the row and leaves its `event` act; a reading replaces its week's; the room answers one
-// product's platforms, its acts of the last 35 days newest first (or since a day, at most 90 back), its readings, the
+// product's platforms, its acts of the last 35 days newest first (or since a day, at most 90 back), a finish's origin
+// whole, so phase one's count reads each finish by its person and kind, its readings, the
 // open threads of the collection named Distribution in its space, and the newest Engage log thread; the owner reads
 // and is refused every write with `sync-only`, from his own page or not; an invited person is refused every call
 // with `owner-only` before anything is read; signed out nobody gets in; and a wrong method or path is refused.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { phaseOneFinishes } from "../site/app/distribution.js";
 import { THREADS, startHarness, type Harness } from "./harness.ts";
 
 const KIRAN = "kiran@example.com";
@@ -450,6 +452,15 @@ describe("the room", () => {
     ["?product=stigmer&since=2026-02-30", "since"],
   ])("refuses the query %j", async (query, reason) => {
     expect(await reasonOf(await call(`/distribution${query}`))).toEqual([400, reason]);
+  });
+
+  it("carries a finish's origin through, so phase one's count reads it: each person once, a second kind a second act", async () => {
+    const first = await write({ ref: "finish:1:devops:unaided", platform: "in-person", kind: "event", audience: "peer", line: "Self-hosted Stigmer with Docker Compose, unaided." });
+    await write({ ref: "finish:1:devops:unaided", platform: "in-person", kind: "event", audience: "peer", line: "Self-hosted Stigmer with Docker Compose, unaided." }, 200);
+    await write({ ref: "finish:1:tester:helped", platform: "in-person", kind: "event", audience: "peer", line: "Tried to break the walls between customers, with help." });
+    const read = await room();
+    expect(read.acts.map((one) => one.ref).sort()).toEqual([first.ref, "finish:1:tester:helped"]);
+    expect(phaseOneFinishes(read.acts)).toEqual({ people: 1, outside: 1, kinds: { tester: false, devops: true, app: false, "no-app": false } });
   });
 
   it("reads the same for the owner and the sync", async () => {
