@@ -478,7 +478,7 @@ const HIS = /^(?:suresh|me|you|nothing|nobody|no one|none|-|—)\b/i;
  */
 export function waitingOn(summary) {
   if (summary === null || summary === undefined) return '';
-  const waiting = summaryLines(summary).find((line) => line.label.toLowerCase() === 'waiting on');
+  const waiting = summaryLines(summary)?.find((line) => line.label.toLowerCase() === 'waiting on');
   const on = waiting === undefined ? '' : lineText(waiting).trim();
   return on !== '' && !HIS.test(on) ? on : '';
 }
