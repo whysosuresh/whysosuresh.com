@@ -1,17 +1,19 @@
 // @ts-check
 // How to reach a person: the kinds of handle a person's page keeps (migrations/0030_contacts.sql), in the order the
-// page lists them, what each takes (a profile link or the bare handle), how each is stored (the handle alone,
-// lowercased, so one handle is one value and belongs to one person), and how each is drawn (its link and its words).
+// page lists them, what each takes (a profile link or the bare handle; a phone number as typed), how each is stored
+// (the handle alone, lowercased, so one handle is one value and belongs to one person; a number as its digits), and
+// how each is drawn (its link and its words).
 // The Worker reads it to check a handle before the store keeps it (src/people.ts, src/distribution.ts), the threads
 // page to draw a person's "How to reach them" (site/app/threads.js), and the command line for its usage. Plain data
 // and pure functions with no page and no side effect, because the Worker imports this file too.
 
-/** @typedef {'linkedin' | 'x' | 'bluesky' | 'github' | 'discord' | 'youtube' | 'reddit' | 'site'} ContactKind */
+/** @typedef {'phone' | 'linkedin' | 'x' | 'bluesky' | 'github' | 'discord' | 'youtube' | 'reddit' | 'site'} ContactKind */
 /** @typedef {{ kind: ContactKind, label: string, hint: string }} Kind */
 
 /** The kinds, in the order a person's page lists them. A kind is part of a stored row. */
 /** @type {readonly Kind[]} */
 export const CONTACT_KINDS = Object.freeze([
+  { kind: 'phone', label: 'Phone', hint: 'their number, with its country code if you know it' },
   { kind: 'linkedin', label: 'LinkedIn', hint: 'linkedin.com/in/… or their profile name' },
   { kind: 'x', label: 'X', hint: 'x.com/… or @handle' },
   { kind: 'bluesky', label: 'Bluesky', hint: 'bsky.app/profile/… or @handle' },
@@ -56,7 +58,7 @@ const HANDLE = {
 /**
  * Where each network keeps a profile: its hosts, and the handle in a profile address's path. Discord has no profile
  * address by username, so it takes only the handle.
- * @type {{ [K in Exclude<ContactKind, 'site' | 'discord'>]: { hosts: RegExp, path: RegExp } }}
+ * @type {{ [K in Exclude<ContactKind, 'site' | 'discord' | 'phone'>]: { hosts: RegExp, path: RegExp } }}
  */
 const PROFILE = {
   linkedin: { hosts: /^(?:[a-z]{2,3}\.|www\.)?linkedin\.com$/, path: /^\/in\/([^/]+)\/?/ },
@@ -82,7 +84,7 @@ function asAddress(given) {
 
 /**
  * A handle as typed or found in a profile address, before its shape is checked.
- * @param {Exclude<ContactKind, 'site'>} kind
+ * @param {Exclude<ContactKind, 'site' | 'phone'>} kind
  * @param {string} given
  */
 function handleIn(kind, given) {
@@ -122,6 +124,17 @@ function siteOf(given) {
 }
 
 /**
+ * A phone number as kept: its digits, after a `+` when one was typed, without the spaces, dots, dashes and brackets
+ * people write numbers with; 6 to 15 digits, the longest a number may be. A number typed without its country code is
+ * kept as typed, because which country it is in isn't known here.
+ * @param {string} given
+ */
+function phoneOf(given) {
+  const bare = given.replace(/^tel:/i, '').replace(/[\s().-]/g, '');
+  return /^\+?[0-9]{6,15}$/.test(bare) ? bare : null;
+}
+
+/**
  * A handle as the store keeps it, from a profile link or the handle itself as a person types it; null when it is
  * neither, which the Worker refuses as 400 `contact`.
  * @param {ContactKind} kind
@@ -131,6 +144,7 @@ function siteOf(given) {
 export function normalize(kind, given) {
   if (typeof given !== 'string') return null;
   const trimmed = given.trim();
+  if (kind === 'phone') return trimmed.length > MAX_CONTACT ? null : phoneOf(trimmed);
   if (trimmed === '' || trimmed.length > MAX_CONTACT || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
   if (kind === 'site') return siteOf(trimmed);
   const handle = handleIn(kind, trimmed)?.toLowerCase() ?? null;
@@ -139,7 +153,7 @@ export function normalize(kind, given) {
 
 /**
  * Each network's profile address, before the handle: the one form the page links, whatever form was given.
- * @type {{ [K in Exclude<ContactKind, 'site' | 'discord'>]: string }}
+ * @type {{ [K in Exclude<ContactKind, 'site' | 'discord' | 'phone'>]: string }}
  */
 export const PROFILE_LINKS = {
   linkedin: 'https://www.linkedin.com/in/',
@@ -151,12 +165,14 @@ export const PROFILE_LINKS = {
 };
 
 /**
- * Where a kept handle lives on its network; null for Discord, which has no profile address by username.
+ * Where a kept handle lives on its network, and a number's `tel:` link, which calls it; null for Discord, which has no
+ * profile address by username.
  * @param {ContactKind} kind
  * @param {string} value
  */
 export function contactLink(kind, value) {
   if (kind === 'site') return value;
+  if (kind === 'phone') return 'tel:' + value;
   if (kind === 'discord') return null;
   return PROFILE_LINKS[kind] + encodeURIComponent(value);
 }
@@ -213,5 +229,6 @@ export const VIA_CLAUDE = 'via Claude';
 export function shapeLine(kind) {
   const known = CONTACT_KINDS.find((entry) => entry.kind === kind);
   if (known === undefined) return 'That isn’t a handle.';
+  if (kind === 'phone') return 'That isn’t a phone number. Give their number, with its country code if you know it.';
   return kind === 'site' ? 'That isn’t a site’s address. Give it as the browser shows it.' : `That isn’t a handle on ${known.label}. Give ${known.hint}.`;
 }
