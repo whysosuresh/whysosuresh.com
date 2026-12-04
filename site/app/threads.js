@@ -5928,7 +5928,7 @@ class Threads {
       const words = contactWords(one.kind, one.value);
       return el('div', { class: 't-reach-row' }, [
         el('span', { class: 't-dlabel' }, [contactLabel(one.kind)]),
-        link === null ? el('span', { class: 't-reach-value' }, [words]) : el('a', { class: 't-reach-value', href: link, target: '_blank', rel: 'noopener' }, [words]),
+        link === null ? el('span', { class: 't-reach-value' }, [words]) : el('a', { class: 't-reach-value', href: link, ...(link.startsWith('tel:') ? {} : { target: '_blank', rel: 'noopener' }) }, [words]),
         ...(one.by === 'sync' ? [el('span', { class: 't-reach-via' }, [VIA_CLAUDE])] : []),
         el('span', { class: 't-reach-acts' }, [
           el('button', { type: 'button', class: 't-btn t-btn-quiet', 'data-act': 'contact-change', 'data-kind': one.kind, 'aria-label': `Change their ${contactLabel(one.kind)}` }, [icon('pen')]),

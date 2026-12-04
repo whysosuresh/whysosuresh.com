@@ -96,14 +96,17 @@ describe("what a person said, by the thread it is on", () => {
 });
 
 describe("how to reach a person", () => {
-  it("lists eight kinds in a fixed order, and only a site may be shared by two people", () => {
-    expect(CONTACT_KINDS.map((known) => known.kind)).toEqual(["linkedin", "x", "bluesky", "github", "discord", "youtube", "reddit", "site"]);
-    expect(CONTACT_KINDS.map((known) => namesOnePerson(known.kind))).toEqual([true, true, true, true, true, true, true, false]);
+  it("lists nine kinds in a fixed order, and only a site may be shared by two people", () => {
+    expect(CONTACT_KINDS.map((known) => known.kind)).toEqual(["phone", "linkedin", "x", "bluesky", "github", "discord", "youtube", "reddit", "site"]);
+    expect(CONTACT_KINDS.map((known) => namesOnePerson(known.kind))).toEqual([true, true, true, true, true, true, true, true, false]);
     expect(isContactKind("bluesky")).toBe(true);
     for (const kind of ["hn", "email", "", null, 7, "Site"]) expect([kind, isContactKind(kind)]).toEqual([kind, false]);
   });
 
   it.each<[ContactKind, string, string]>([
+    ["phone", "+1 (555) 010-0199", "+15550100199"],
+    ["phone", "555.010.0199", "5550100199"],
+    ["phone", "tel:+15550100199", "+15550100199"],
     ["linkedin", "https://www.linkedin.com/in/Meera-K/", "meera-k"],
     ["linkedin", "in.linkedin.com/in/meera-k?originalSubdomain=in", "meera-k"],
     ["linkedin", "meera-k", "meera-k"],
@@ -127,6 +130,10 @@ describe("how to reach a person", () => {
   });
 
   it.each<[ContactKind, unknown]>([
+    ["phone", "12345"],
+    ["phone", "+1 555 010 0199 ext 2"],
+    ["phone", "1234567890123456"],
+    ["phone", "++15550100199"],
     ["linkedin", "https://github.com/in/meera"],
     ["linkedin", "https://www.linkedin.com/company/acme"],
     ["x", "@this_handle_is_too_long"],
@@ -152,6 +159,7 @@ describe("how to reach a person", () => {
 
   it("draws each kept handle as its link and its words; Discord has no link", () => {
     const drawn = (kind: ContactKind, value: string): [string | null, string] => [contactLink(kind, value), contactWords(kind, value)];
+    expect(drawn("phone", "+15550100199")).toEqual(["tel:+15550100199", "+15550100199"]);
     expect(drawn("linkedin", "meera-k")).toEqual(["https://www.linkedin.com/in/meera-k", "meera-k"]);
     expect(drawn("x", "meerak_")).toEqual(["https://x.com/meerak_", "@meerak_"]);
     expect(drawn("bluesky", "meera.example.social")).toEqual(["https://bsky.app/profile/meera.example.social", "@meera.example.social"]);
@@ -164,7 +172,7 @@ describe("how to reach a person", () => {
   });
 
   it("reads back every handle it draws in a box, so a change starts from what the page shows", () => {
-    const kept: [ContactKind, string][] = [["x", "meerak_"], ["bluesky", "meera.example.social"], ["youtube", "meerabuilds"], ["reddit", "meera_k"], ["github", "meera-k"], ["linkedin", "meera-k"], ["discord", "meera.k_"]];
+    const kept: [ContactKind, string][] = [["x", "meerak_"], ["bluesky", "meera.example.social"], ["youtube", "meerabuilds"], ["reddit", "meera_k"], ["github", "meera-k"], ["linkedin", "meera-k"], ["discord", "meera.k_"], ["phone", "+15550100199"]];
     for (const [kind, value] of kept) expect([kind, normalize(kind, contactWords(kind, value))]).toEqual([kind, value]);
   });
 
@@ -172,6 +180,7 @@ describe("how to reach a person", () => {
     expect(inKindOrder([{ kind: "site" }, { kind: "bluesky" }, { kind: "linkedin" }]).map((one) => one.kind)).toEqual(["linkedin", "bluesky", "site"]);
     expect(shapeLine("github")).toBe("That isn’t a handle on GitHub. Give github.com/… or their login.");
     expect(shapeLine("x")).toBe("That isn’t a handle on X. Give x.com/… or @handle.");
+    expect(shapeLine("phone")).toBe("That isn’t a phone number. Give their number, with its country code if you know it.");
     expect(shapeLine("site")).toBe("That isn’t a site’s address. Give it as the browser shows it.");
     expect(handleTakenLine({ number: 31, name: "Meera K.", email: null })).toBe("That handle is Meera K.'s (#31). One handle belongs to one person.");
     expect(NO_CONTACTS).toBe("No handles yet. Claude adds them as it meets people, and you can add one.");
