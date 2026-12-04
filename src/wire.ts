@@ -1,10 +1,11 @@
 // What the threads' calls (src/threads.ts) read from a request before the store sees it: the size and type
 // checks, and an add or a move as the store's own intent (src/store.ts). What a thread is about is its `space`,
 // any of site/spaces.js. The sync's add and the owner's own add, from the threads page, have their own shapes
-// (`readAdd`, `readOwnAdd`). A meeting and its people have theirs too (`readMeeting`, `readAttendee`), and so does a
-// reminder (`readReminder`). Every refusal logs its status and reason only, nothing personal.
+// (`readAdd`, `readOwnAdd`). A meeting and its people have theirs too (`readMeeting`, `readAttendee`), and so do a
+// reminder (`readReminder`) and a person's handle (`readContact`, its kinds and shapes in site/app/contacts.js). Every refusal logs its status and reason only, nothing personal.
 
 import { isEvery, type Series } from "../site/app/reminders.js";
+import { isContactKind, normalize, type ContactKind } from "../site/app/contacts.js";
 import { isSpace } from "../site/spaces.js";
 import { json } from "./json.ts";
 import { isJson } from "./request.ts";
@@ -173,6 +174,18 @@ export function readEmail(value: unknown, env: { readonly INBOX_OWNER_EMAIL?: st
   if (address === null || !EMAIL_SHAPE.test(address)) return "person";
   const email = address.toLowerCase();
   return email === (env.INBOX_OWNER_EMAIL ?? "").trim().toLowerCase() ? "owner" : { email };
+}
+
+/**
+ * A handle as a call gives it, `{"kind", "value"}`: a kind of site/app/contacts.js and a profile link or the handle
+ * itself, kept as that file normalizes it; `value` null asks to clear it. `contact` for anything else.
+ */
+export function readContact(value: unknown): { readonly kind: ContactKind; readonly value: string | null } | "contact" {
+  const given = exactly(value, ["kind", "value"]);
+  if (given === null || !isContactKind(given.kind)) return "contact";
+  if (given.value === null) return { kind: given.kind, value: null };
+  const kept = normalize(given.kind, given.value);
+  return kept === null ? "contact" : { kind: given.kind, value: kept };
 }
 
 /** Exactly the given keys, as a record; null for anything else. */

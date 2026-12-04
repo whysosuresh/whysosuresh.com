@@ -37,6 +37,8 @@
 // an audience, a state, a pace or a reading outside its set is refused; a platform and a week's metric are one row each.
 // For 0027, reminders: every earlier thread has none, and every reader's thread says so. For 0028, his devices' pushes:
 // none is kept yet, and an endpoint is kept once. For 0029, the morning's pushes: no day is claimed yet, and a day once.
+// For 0030, how to reach a person: nobody has a handle yet, a person has one per kind, a handle belongs to one person,
+// and two people may share a site; who kept each is the owner or the sync, nobody else.
 
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
@@ -842,5 +844,28 @@ describe("0029, the morning's pushes", () => {
     const claim = (): Promise<unknown> => database.prepare("INSERT INTO reminder_pushes (day, claimed_at) VALUES ('2026-11-23', '2026-11-23T02:17:00.000Z')").run();
     await claim();
     await expect(claim()).rejects.toThrow(/UNIQUE|PRIMARY KEY/);
+  });
+});
+
+describe("0030, how to reach a person", () => {
+  it("starts with no handle, one per person and kind, one person per handle, and a site two people may share", async () => {
+    harness = await startHarness({ through: "0029" });
+    const database = await harness.db();
+    await database
+      .prepare("INSERT INTO people (id, number, email, name, created_at) VALUES ('p1', 1, NULL, 'Meera', '2026-12-01T00:00:00.000Z'), ('p2', 2, NULL, 'Dev', '2026-12-01T00:00:00.000Z')")
+      .run();
+    await harness.migrate();
+    expect(await database.prepare("SELECT COUNT(*) AS n FROM contacts").first<{ n: number }>()).toEqual({ n: 0 });
+    const keep = (person: string, kind: string, value: string, by = "sync"): Promise<unknown> =>
+      database.prepare("INSERT INTO contacts (person_id, kind, value, added_at, added_by) VALUES (?1, ?2, ?3, '2026-12-04T00:00:00.000Z', ?4)").bind(person, kind, value, by).run();
+    await keep("p1", "bluesky", "meera.example.social");
+    await expect(keep("p1", "bluesky", "meera.example.net")).rejects.toThrow(/UNIQUE|PRIMARY KEY/);
+    await expect(keep("p2", "bluesky", "meera.example.social")).rejects.toThrow(/UNIQUE/);
+    await keep("p2", "x", "meera.example.social", "owner");
+    await keep("p1", "site", "https://acme.example/");
+    await keep("p2", "site", "https://acme.example/");
+    await expect(keep("p2", "github", "dev", "visitor")).rejects.toThrow(/CHECK/);
+    await expect(keep("nobody", "github", "dev")).rejects.toThrow(/FOREIGN KEY/);
+    expect(await database.prepare("SELECT COUNT(*) AS n FROM contacts").first<{ n: number }>()).toEqual({ n: 4 });
   });
 });

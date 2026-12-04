@@ -22,7 +22,9 @@
 // Everyone he deals with is a person with a number (src/people.ts): `listPeople` reads everyone, `showPerson` one
 // person with their threads and what they said, and `editPerson` changes their name, their address once, or his notes
 // on them; an address another person holds is refused as Failed `email-taken`, whose `detail` names that person's
-// number. A search answers the people whose name or address holds the words beside the threads, for him alone.
+// number. `setContact` keeps, replaces or clears one of their handles (site/app/contacts.js), a handle another person
+// holds refused as Failed `contact-taken` the same way. A search answers the people whose name, address or a handle
+// holds the words beside the threads, for him alone.
 // A person's call also lists the distribution acts that name them (`acts`).
 //
 // Distribution's room is one read per product (`distribution`, src/distribution.ts): its platforms, its acts since a
@@ -120,8 +122,9 @@
  * @typedef {{ sent: number, told: number, invited: number, removed: number, commented: number, noted: number, met?: number, acted?: number }} Counts
  * @typedef {{
  *   number: number, name: string | null, email: string | null, createdAt: string, lastContact: string,
- *   invited: boolean, dropped: boolean, counts: Counts, note?: string | null, photo?: string | null
+ *   invited: boolean, dropped: boolean, counts: Counts, note?: string | null, photo?: string | null, contacts?: Contact[]
  * }} Someone
+ * @typedef {{ kind: import('./contacts.js').ContactKind, value: string, by: 'owner' | 'sync' | string, at: string }} Contact
  * @typedef {Thread & { roles: string[] }} TheirThread
  * @typedef {{
  *   kind: 'note' | 'comment' | 'public-note' | 'answer', thread: { number: number, title: string | null }, body: string, at: string,
@@ -668,6 +671,18 @@ export async function distribution(product, since) {
  */
 export async function editPerson(number, change) {
   return /** @type {{ person: Someone }} */ (await post(`/people/${number}`, change)).person;
+}
+
+/**
+ * Keeps one of a person's handles, as a link or the handle itself, or clears it with null; the person as they now
+ * stand. Refused `contact-taken` (with the holder's number) when another person holds it, `contact` when it isn't one.
+ * @param {number} number
+ * @param {import('./contacts.js').ContactKind} kind
+ * @param {string | null} value
+ * @returns {Promise<Someone>}
+ */
+export async function setContact(number, kind, value) {
+  return /** @type {{ person: Someone }} */ (await post(`/people/${number}/contacts`, { kind, value })).person;
 }
 
 /**

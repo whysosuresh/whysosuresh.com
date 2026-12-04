@@ -3,7 +3,8 @@
 // person with a number (the Worker's src/people.ts), and these are the words and addresses their pages use: a
 // person's name (their address when they gave no name), their initials, their page's address (/people/7-meera, a
 // room of its own beside the threads, as a thread's is /threads/42-who-owns-what), the line that says how he knows them, the
-// words for how they are in a thread, the line under their name about their address, and Everyone split into the
+// words for how they are in a thread, the line under their name about their address, whose a handle or an address
+// another person holds is, and Everyone split into the
 // people still in touch and those only ever in threads he dropped, and how their words name the thread they are on
 // (an answer to one of his asks is "answered" it). Plain data and pure functions, so a test can read
 // them without a page.
@@ -123,6 +124,14 @@ export function folded(people) {
  */
 export function takenLine(email, holder) {
   return holder === null ? `${email} already belongs to someone. One address belongs to one person.` : `${email} is ${nameOf(holder)}'s (#${holder.number}). One address belongs to one person.`;
+}
+
+/**
+ * The line a handle another person holds gets: whose it is. A handle's own words are site/app/contacts.js's.
+ * @param {{ number: number, name: string | null, email: string | null }} holder
+ */
+export function handleTakenLine(holder) {
+  return `That handle is ${nameOf(holder)}'s (#${holder.number}). One handle belongs to one person.`;
 }
 
 /**

@@ -3,10 +3,12 @@
 // write them, and the one read his room and the sync's next run take.
 //
 // An act is written once, by its origin (`ref`): the INSERT holds the origin being new in its own SQL, so a run
-// written again adds nothing and answers the act already there. An act may name the person it was with, by number or
-// by name, through the store's one rule for finding a person (`personOf` in src/store.ts): a name joins the one
-// person who has it, or else makes a new person with no address, in the act's own batch and only when the act is
-// kept. An act is never rewritten or deleted; a wrong one is voided (`voided_at`, set once), and every read here
+// written again adds nothing and answers the act already there. An act may name the person it was with, by number, by
+// name, or by a handle with the name they show, through the store's one rule for finding a person (`personOf` in
+// src/store.ts): a name joins the one person who has it, or else makes a new person with no address; a handle is
+// whoever holds it, else the one person with that name and no handle of its kind, who gains it, else someone new with
+// it; all in the act's own batch and only when the act is kept, so `contactAdded` says whether the act gave its person
+// the handle. An act is never rewritten or deleted; a wrong one is voided (`voided_at`, set once), and every read here
 // holds `voided_at IS NULL` except the void's own answer, which shows the act it voided.
 //
 // A platform's state is one row per product and platform, replaced by each write, and every write puts an `event`
@@ -18,6 +20,7 @@
 // space (the work waiting there), with the newest Engage log thread, found by its origin.
 
 import { COLUMNS, Params, TABS, personOf, statement, type Sender, type ThreadRow } from "./store.ts";
+import type { ContactKind } from "../site/app/contacts.js";
 
 /** The products with a distribution: the two spaces in site/spaces.js whose work this is. */
 export const PRODUCTS = ["stigmer", "capsjump"] as const;
@@ -67,7 +70,11 @@ export interface NewAct {
   readonly audience: Audience | null;
   readonly url: string | null;
   readonly conversation: string | null;
-  readonly person: { readonly number: number } | { readonly name: string } | null;
+  readonly person:
+    | { readonly number: number }
+    | { readonly name: string }
+    | { readonly name: string; readonly contact: { readonly kind: ContactKind; readonly value: string } }
+    | null;
   readonly line: string;
 }
 
@@ -110,15 +117,17 @@ async function actByRef(db: D1Database, ref: string): Promise<ActRow | null> {
 /** The person an act names, as the store's one rule finds them. */
 function senderOf(act: NewAct): Sender {
   if (act.person === null) return null;
-  return "number" in act.person ? { by: "number", number: act.person.number } : { by: "name", name: act.person.name };
+  if ("number" in act.person) return { by: "number", number: act.person.number };
+  if ("contact" in act.person) return { by: "contact", kind: act.person.contact.kind, value: act.person.contact.value, name: act.person.name };
+  return { by: "name", name: act.person.name };
 }
 
 /**
  * Writes an act once, by its origin: `added` true when it was kept now, false when its origin was already there (the
- * act answered is that one, unchanged, and nobody is made). `no-person` when it names a number nobody has; then
- * nothing is written.
+ * act answered is that one, unchanged, and nobody is made). `contactAdded` true when the act's handle was given to its
+ * person by this write. `no-person` when it names a number nobody has; then nothing is written.
  */
-export async function addAct(db: D1Database, act: NewAct): Promise<{ readonly act: ActRow; readonly added: boolean } | "no-person"> {
+export async function addAct(db: D1Database, act: NewAct): Promise<{ readonly act: ActRow; readonly added: boolean; readonly contactAdded: boolean } | "no-person"> {
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
   const isNew = (p: Params): string => `NOT EXISTS (SELECT 1 FROM distribution_acts WHERE ref = ${p.add(act.ref)})`;
@@ -133,11 +142,12 @@ export async function addAct(db: D1Database, act: NewAct): Promise<{ readonly ac
      WHERE ${isNew(p)}${named}`,
     p,
   );
-  const results = await db.batch(person.make === null ? [insert] : [person.make, insert]);
+  const results = await db.batch([...person.make, insert]);
   const added = (results[results.length - 1]?.meta.changes ?? 0) > 0;
+  const contactAdded = person.handle !== null && (results[person.handle]?.meta.changes ?? 0) > 0;
   const row = await actByRef(db, act.ref);
   if (row === null) return "no-person";
-  return { act: row, added };
+  return { act: row, added, contactAdded };
 }
 
 /** Voids an act, once: a second void changes nothing. Answers the act as it now stands; null when no act has the id. */

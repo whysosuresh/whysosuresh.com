@@ -11,7 +11,11 @@
 // dropped is marked so. A search answers people beside threads for the owner and the sync, never for an invited
 // person; a thread names who it is from by number, a comment its writer, a thread's people theirs, for the owner
 // and the sync only. A person in a meeting counts it (`met`) with the role `met` on its thread, is in touch once it has
-// begun, and is live while it is on a thread he hasn't dropped; a name given to a meeting is someone new.
+// begun, and is live while it is on a thread he hasn't dropped; a name given to a meeting is someone new. A person's
+// handles (their own contacts call): the owner sets, replaces and clears one, from his own page; the sync only fills a
+// kind they have none of, the same handle again unchanged, a different one refused `has-contact` and a clear
+// `owner-only`; a handle another person holds is refused `contact-taken` with their number to either, a site never;
+// every person read carries them, and a search finds a person by one; the person change call still refuses the sync.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OWNER, SITE, THREADS, startHarness, type Harness } from "./harness.ts";
@@ -247,6 +251,7 @@ describe("the people calls", () => {
         name: "Meera",
         email: MEERA,
         photo: null,
+        contacts: [],
         createdAt: expect.any(String),
         lastContact: expect.any(String),
         invited: true,
@@ -451,5 +456,78 @@ describe("names that open a person", () => {
     expect(theirs.people).toEqual([{ name: "Suresh", owner: true }, { name: "Meera", photo: null }]);
     const listed = await answer<{ threads: Record<string, unknown>[] }>(await call("/threads?tab=look"));
     expect(listed.threads.map((one) => one.senderNumber)).toEqual([1]);
+  });
+});
+
+interface Handles {
+  person: Person & { contacts: { kind: string; value: string; by: string; at: string }[] };
+  contactAdded: boolean;
+}
+
+describe("a person's handles", () => {
+  it("let the owner set, replace and clear one from his own page, and nobody else from another site", async () => {
+    const meera = await told("Meera");
+    const set = await answer<Handles>(await call(`/people/${meera}/contacts`, { body: { kind: "bluesky", value: "https://bsky.app/profile/Meera.Example.Social" } }));
+    expect([set.contactAdded, set.person.contacts.map((one) => [one.kind, one.value, one.by])]).toEqual([true, [["bluesky", "meera.example.social", "owner"]]]);
+    const replaced = await answer<Handles>(await call(`/people/${meera}/contacts`, { body: { kind: "bluesky", value: "@meera.example.net" } }));
+    expect([replaced.contactAdded, replaced.person.contacts.map((one) => one.value)]).toEqual([true, ["meera.example.net"]]);
+    const same = await answer<Handles>(await call(`/people/${meera}/contacts`, { body: { kind: "bluesky", value: "meera.example.net" } }));
+    expect(same.contactAdded).toBe(false);
+    const cleared = await answer<Handles>(await call(`/people/${meera}/contacts`, { body: { kind: "bluesky", value: null } }));
+    expect([cleared.contactAdded, cleared.person.contacts]).toEqual([false, []]);
+    expect(await reasonOf(await call(`/people/${meera}/contacts`, { body: { kind: "x", value: "@meerak" }, origin: "https://example.com" }))).toEqual([403, "origin"]);
+    for (const body of [{ kind: "x", value: "meera k" }, { kind: "hn", value: "meera" }, { kind: "x" }, { kind: "x", value: "@meerak", by: "sync" }, { value: "x" }]) {
+      expect([body, await reasonOf(await call(`/people/${meera}/contacts`, { body }))]).toEqual([body, [400, "contact"]]);
+    }
+    expect(await reasonOf(await call("/people/99/contacts", { body: { kind: "x", value: "@meerak" } }))).toEqual([404, "no-person"]);
+    expect(await count("SELECT COUNT(*) AS n FROM contacts")).toBe(0);
+  });
+
+  it("let the sync fill only a kind they have none of: the same again unchanged, a different one or a clear refused", async () => {
+    const meera = await told("Meera");
+    const filled = await answer<Handles>(await call(`/people/${meera}/contacts`, { as: "sync", body: { kind: "github", value: "https://github.com/Meera-K" } }));
+    expect([filled.contactAdded, filled.person.contacts.map((one) => [one.kind, one.value, one.by])]).toEqual([true, [["github", "meera-k", "sync"]]]);
+    // A rerun is safe: the same handle answers the person unchanged.
+    expect((await answer<Handles>(await call(`/people/${meera}/contacts`, { as: "sync", body: { kind: "github", value: "meera-k" } }))).contactAdded).toBe(false);
+    expect(await reasonOf(await call(`/people/${meera}/contacts`, { as: "sync", body: { kind: "github", value: "meera-other" } }))).toEqual([409, "has-contact"]);
+    expect(await reasonOf(await call(`/people/${meera}/contacts`, { as: "sync", body: { kind: "github", value: null } }))).toEqual([403, "owner-only"]);
+    // The sync's write needs no page, so no origin; and the person change call still refuses it.
+    expect((await call(`/people/${meera}/contacts`, { as: "sync", body: { kind: "x", value: "@meerak" }, origin: null })).status).toBe(200);
+    expect(await reasonOf(await call(`/people/${meera}`, { as: "sync", body: { note: "No." } }))).toEqual([403, "owner-only"]);
+    const kept = (await person(meera, "sync")).person as Handles["person"];
+    expect(kept.contacts.map((one) => [one.kind, one.value, one.by])).toEqual([["x", "meerak", "sync"], ["github", "meera-k", "sync"]]);
+    // He may still change what the sync kept, and it is then his.
+    const his = await answer<Handles>(await call(`/people/${meera}/contacts`, { body: { kind: "github", value: "meera-other" } }));
+    expect(his.person.contacts.find((one) => one.kind === "github")).toMatchObject({ value: "meera-other", by: "owner" });
+  });
+
+  it("refuse a handle another person holds to either, with their number, and never a shared site", async () => {
+    const meera = await told("Meera");
+    const dev = await told("Dev");
+    await answer(await call(`/people/${meera}/contacts`, { as: "sync", body: { kind: "reddit", value: "u/meera_k" } }));
+    for (const as of ["owner", "sync"] as const) {
+      const taken = await call(`/people/${dev}/contacts`, { as, body: { kind: "reddit", value: "https://www.reddit.com/user/Meera_K" } });
+      expect([as, taken.status, await taken.json()]).toEqual([as, 409, { reason: "contact-taken", number: meera }]);
+    }
+    for (const who of [meera, dev]) await answer(await call(`/people/${who}/contacts`, { as: "sync", body: { kind: "site", value: "https://acme.example/" } }));
+    expect(await count("SELECT COUNT(*) AS n FROM contacts WHERE kind = 'site'")).toBe(2);
+  });
+
+  it("refuse an invited person before anything is read", async () => {
+    await invite(await thread(), MEERA, "Meera");
+    for (const path of ["/people/1/contacts", "/people/99/contacts"]) {
+      expect(await reasonOf(await call(path, { as: { email: MEERA }, body: { kind: "x", value: "@meerak" } }))).toEqual([403, "owner-only"]);
+    }
+    expect((await harness.fetch(`${THREADS}/threads/api/people/1/contacts`, { headers: { "Cf-Access-Jwt-Assertion": token("owner") } })).status).toBe(405);
+    expect(await count("SELECT COUNT(*) AS n FROM contacts")).toBe(0);
+  });
+
+  it("are on every person read, and a search finds a person by one", async () => {
+    const meera = await told("Meera");
+    await answer(await call(`/people/${meera}/contacts`, { as: "sync", body: { kind: "bluesky", value: "@meera.example.social" } }));
+    const listed = (await everyone("sync")).find((one) => one.number === meera) as Handles["person"] | undefined;
+    expect(listed?.contacts.map((one) => one.value)).toEqual(["meera.example.social"]);
+    const found = await answer<{ people: Person[] }>(await call("/search?q=example.social"));
+    expect(found.people.map((one) => one.number)).toEqual([meera]);
   });
 });

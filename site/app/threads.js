@@ -206,7 +206,8 @@ import {
   threadsLine,
   walkLine,
 } from './collections.js';
-import { PEOPLE_PATH, PERSON_PATH, addressLine, folded, howLine, initials, nameOf, personPath, roleLine, saidOn, takenLine } from './people.js';
+import { PEOPLE_PATH, PERSON_PATH, addressLine, folded, handleTakenLine, howLine, initials, nameOf, personPath, roleLine, saidOn, takenLine } from './people.js';
+import { CONTACT_KINDS, NO_CONTACTS, VIA_CLAUDE, contactLabel, contactLink, contactWords, inKindOrder, isContactKind, normalize, shapeLine } from './contacts.js';
 import {
   DISTRIBUTION_PATH,
   DISTRIBUTION_ROUTE,
@@ -262,6 +263,7 @@ import {
   makeCollection,
   showCollection,
   editPerson,
+  setContact,
   invite,
   answerJournal,
   journalPhoto,
@@ -372,6 +374,8 @@ import {
  *   invited: { name: string, email: string } | null, busy: boolean }} Sharing
  * @typedef {{ label: string, sub: string, side: string, number: number | null, person: number | null, collection?: number | null, photo?: string | null, run: () => void }} FindItem
  * @typedef {{ text: string } | { email: string, holder: { number: number, name: string | null, email: string | null } }} AddressProblem
+ * @typedef {{ text: string } | { holder: { number: number, name: string | null, email: string | null } }} ContactProblem
+ * @typedef {{ kind: import('./contacts.js').ContactKind, value: string, fixed: boolean }} ContactDraft
  * @typedef {{ name: string, email: string, body: string, sent: boolean, busy: boolean, problem: string }} NoteForm
  * @typedef {{ name: string, key: string, kept: boolean, naming: boolean, missing: boolean }} Visitor
  *   Who answers a public page from this browser: the name they gave, their key, whether the browser keeps both,
@@ -1266,6 +1270,10 @@ class Threads {
     this.personAddress = '';
     /** Why that address wasn't added. @type {AddressProblem | null} */
     this.personProblem = null;
+    /** A handle being added (`fixed` false) or changed (`fixed` true, its kind kept) on the open person. @type {ContactDraft | null} */
+    this.contactDraft = null;
+    /** Why that handle wasn't kept. @type {ContactProblem | null} */
+    this.contactProblem = null;
     /** Bumped on every person load, so an answer for a person no longer shown is dropped. */
     this.personLoading = 0;
     /** The list's tab, the open status Pending is narrowed to, and the space, kept while a thread is open. @type {Tab} */
@@ -1907,6 +1915,8 @@ class Threads {
     this.personDraft = null;
     this.personAddress = '';
     this.personProblem = null;
+    this.contactDraft = null;
+    this.contactProblem = null;
     // An entry made inside the app opens its thread in the thread view, a reload included (site/app/page-view.js).
     // A thread opened from a collection says so in its entry, so J and K walk the collection, a reload included.
     const walk = route.view === 'thread' && this.from === 'collection' && this.fromCollection !== null ? { collection: this.fromCollection } : {};
@@ -5847,6 +5857,7 @@ class Threads {
       el('div', { class: 't-person-side' }, [
         this.notesBox(person, first),
         ...(person.email === null ? [this.addressForm()] : []),
+        this.reachBox(person),
         el('aside', { class: 't-details', 'aria-label': `About ${name}` }, [
           row('Their page', [el('span', { class: 't-linkline' }, [shownAddress(location.origin, personPath(person))])]),
           row('First in touch', [el('span', { class: 't-dval t-dval-soft' }, [when(person.createdAt)])]),
@@ -5896,6 +5907,123 @@ class Threads {
       ]),
       ...(said.length > 0 ? [el('p', { class: 't-err', role: 'alert' }, said)] : []),
     ]);
+  }
+
+  /**
+   * How to reach a person: each handle in the kinds' order, as a link that opens in a new tab (Discord, which has no
+   * profile address, as words), one the sync kept marked "via Claude", each with Change and Remove; Add for a kind
+   * they have none of; and the form that keeps one, with the line that says why it wasn't kept.
+   * @param {Someone} person
+   */
+  reachBox(person) {
+    const contacts = inKindOrder(person.contacts ?? []);
+    const left = CONTACT_KINDS.filter((known) => !contacts.some((one) => one.kind === known.kind));
+    const draft = this.contactDraft;
+    const head = el('div', { class: 't-mine-head' }, [
+      el('span', {}, ['How to reach them']),
+      ...(draft === null && left.length > 0 ? [el('button', { type: 'button', class: 't-btn t-btn-quiet t-reach-add', 'data-act': 'contact-add' }, [icon('plus'), 'Add'])] : []),
+    ]);
+    const rows = contacts.map((one) => {
+      const link = contactLink(one.kind, one.value);
+      const words = contactWords(one.kind, one.value);
+      return el('div', { class: 't-reach-row' }, [
+        el('span', { class: 't-dlabel' }, [contactLabel(one.kind)]),
+        link === null ? el('span', { class: 't-reach-value' }, [words]) : el('a', { class: 't-reach-value', href: link, target: '_blank', rel: 'noopener' }, [words]),
+        ...(one.by === 'sync' ? [el('span', { class: 't-reach-via' }, [VIA_CLAUDE])] : []),
+        el('span', { class: 't-reach-acts' }, [
+          el('button', { type: 'button', class: 't-btn t-btn-quiet', 'data-act': 'contact-change', 'data-kind': one.kind, 'aria-label': `Change their ${contactLabel(one.kind)}` }, [icon('pen')]),
+          el('button', { type: 'button', class: 't-btn t-btn-quiet', 'data-act': 'contact-remove', 'data-kind': one.kind, 'aria-label': `Remove their ${contactLabel(one.kind)}` }, [icon('x')]),
+        ]),
+      ]);
+    });
+    const body = rows.length > 0 ? rows : draft === null ? [el('p', { class: 't-mine-empty t-reach-empty' }, [NO_CONTACTS])] : [];
+    return el('section', { class: 't-mine t-reach', 'aria-label': 'How to reach them' }, [head, ...body, ...(draft === null ? [] : [this.contactForm(draft, left)])]);
+  }
+
+  /**
+   * The form that keeps a handle: a kind they have none of (or the kind being changed), and a link or the handle.
+   * @param {ContactDraft} draft
+   * @param {readonly import('./contacts.js').Kind[]} left
+   */
+  contactForm(draft, left) {
+    const problem = this.contactProblem;
+    /** @type {(Node | string)[]} */
+    const said = problem === null ? [] : 'text' in problem ? [problem.text] : [handleTakenLine(problem.holder), ' ', this.nameNode(problem.holder.number, `Open ${nameOf(problem.holder)}`)];
+    const known = CONTACT_KINDS.find((one) => one.kind === draft.kind);
+    const kind = draft.fixed
+      ? el('span', { class: 't-dlabel' }, [contactLabel(draft.kind)])
+      : el(
+          'select',
+          { class: 't-select', id: 'contact-kind', 'aria-label': 'Which network' },
+          left.map((one) => el('option', { value: one.kind, ...(one.kind === draft.kind ? { selected: '' } : {}) }, [one.label])),
+        );
+    return el('form', { class: 't-addr t-reach-form', 'data-submit': 'contact' }, [
+      kind,
+      el('div', { class: 't-addr-row' }, [
+        el('input', { class: 't-field', id: 'contact-value', autocomplete: 'off', spellcheck: 'false', placeholder: known?.hint ?? '', value: draft.value, 'aria-label': 'Their link or handle' }),
+        el('button', { type: 'submit', class: 't-btn' }, ['Save']),
+      ]),
+      el('button', { type: 'button', class: 't-btn t-btn-quiet', 'data-act': 'contact-cancel' }, ['Cancel']),
+      ...(said.length > 0 ? [el('p', { class: 't-err', role: 'alert' }, said)] : []),
+    ]);
+  }
+
+  /**
+   * Opens the handle form: for a kind they have none of, or to change the one of `kind`, its handle in the box.
+   * @param {string | null} kind
+   */
+  startContact(kind) {
+    const person = this.person?.person;
+    if (!person) return;
+    const kept = (person.contacts ?? []).find((one) => one.kind === kind);
+    const first = CONTACT_KINDS.find((known) => !(person.contacts ?? []).some((one) => one.kind === known.kind));
+    if (kept === undefined && first === undefined) return;
+    this.contactDraft = kept !== undefined ? { kind: kept.kind, value: kept.kind === 'site' ? kept.value : contactWords(kept.kind, kept.value), fixed: true } : { kind: first?.kind ?? 'site', value: '', fixed: false };
+    this.contactProblem = null;
+    this.keepScroll = true;
+    this.render();
+    focusIn(this.main, '#contact-value');
+  }
+
+  /**
+   * Keeps the handle in the form, or clears the one of `clear`: shown once the server keeps it, and the form stays
+   * open with a line when it refuses (a shape that isn't the network's, or a handle another person holds).
+   * @param {import('./contacts.js').ContactKind | null} clear
+   */
+  async saveContact(clear) {
+    const person = this.person?.person;
+    const draft = this.contactDraft;
+    if (!person || (clear === null && draft === null)) return;
+    const kind = clear ?? draft?.kind ?? 'site';
+    const value = clear === null ? normalize(kind, draft?.value ?? '') : null;
+    if (clear === null && value === null) {
+      this.contactProblem = { text: shapeLine(kind) };
+      this.keepScroll = true;
+      this.render();
+      focusIn(this.main, '#contact-value');
+      return;
+    }
+    try {
+      this.rememberPerson(await setContact(person.number, kind, value));
+    } catch (error) {
+      if (clear !== null || !(error instanceof Failed) || (error.message !== 'contact-taken' && error.message !== 'contact')) {
+        this.fail(error, clear === null ? "That handle wasn't saved." : "That handle wasn't removed.");
+        return;
+      }
+      const detail = /** @type {{ number?: unknown }} */ (error.detail ?? {});
+      const number = typeof detail.number === 'number' ? detail.number : null;
+      this.contactProblem =
+        error.message === 'contact' || number === null ? { text: shapeLine(kind) } : { holder: this.people.find((one) => one.number === number) ?? { number, name: null, email: null } };
+      this.keepScroll = true;
+      this.render();
+      focusIn(this.main, '#contact-value');
+      return;
+    }
+    this.contactDraft = null;
+    this.contactProblem = null;
+    this.keepScroll = true;
+    this.render();
+    this.say(clear === null ? `Saved their ${contactLabel(kind)}.` : `Removed their ${contactLabel(kind)}.`, null);
   }
 
   /** Starts changing a person's notes or name, the box focused with its text. @param {'note' | 'name'} what */
@@ -9201,6 +9329,23 @@ class Threads {
       case 'person-rename':
         this.startPersonEdit('name');
         break;
+      case 'contact-add':
+        this.startContact(null);
+        break;
+      case 'contact-change':
+        this.startContact(button.dataset.kind ?? null);
+        break;
+      case 'contact-remove': {
+        const kind = button.dataset.kind;
+        if (isContactKind(kind)) void this.saveContact(kind);
+        break;
+      }
+      case 'contact-cancel':
+        this.contactDraft = null;
+        this.contactProblem = null;
+        this.keepScroll = true;
+        this.render();
+        break;
       case 'note-peek': {
         const id = button.dataset.note ?? '';
         if (this.notesOpened.has(id)) this.notesOpened.delete(id);
@@ -9488,6 +9633,10 @@ class Threads {
       this.personAddress = target.value;
       this.personProblem = null;
     }
+    else if (target.id === 'contact-value' && target instanceof HTMLInputElement && this.contactDraft !== null) {
+      this.contactDraft = { ...this.contactDraft, value: target.value };
+      this.contactProblem = null;
+    }
     else if (target.id.startsWith('note-')) {
       this.readNote();
       prepareBotCheck();
@@ -9503,6 +9652,14 @@ class Threads {
       // A chosen file, never none: taking his photo down is Remove's alone.
       const file = target.files?.[0];
       if (file) void this.savePhoto(file);
+      return;
+    }
+    if (target instanceof HTMLSelectElement && target.id === 'contact-kind' && this.contactDraft !== null && isContactKind(target.value)) {
+      this.contactDraft = { ...this.contactDraft, kind: target.value };
+      this.contactProblem = null;
+      this.keepScroll = true;
+      this.render();
+      focusIn(this.main, '#contact-value');
       return;
     }
     if (target instanceof HTMLSelectElement && target.dataset.change === 'space') {
@@ -9539,6 +9696,7 @@ class Threads {
     if (kind === 'person-note') void this.savePersonNote();
     if (kind === 'person-name') void this.savePersonName();
     if (kind === 'person-email') void this.savePersonEmail();
+    if (kind === 'contact') void this.saveContact(null);
     if (kind === 'journal-edit') void this.saveJournalEdit();
     if (kind === 'now') void this.saveNowLine();
     if (kind === 'collection') void this.saveCollectionDraft();

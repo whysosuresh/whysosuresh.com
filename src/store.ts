@@ -62,6 +62,12 @@
 // typed it, so linking a note to a person changes nothing anyone else reads. People are his alone to read with the
 // sync and to change (`editPerson`): their name, their address while they have none, and his own notes on them.
 //
+// A person may also have handles, how to reach them (`contacts`, migrations/0030_contacts.sql; the kinds in
+// site/app/contacts.js): one per kind, and one person per handle, a site excepted. He sets, replaces and clears any;
+// the sync only fills a kind a person has none of (`setContact`). A distribution act may name its person by a handle
+// with the name they show (`personOf`'s `contact` arm): whoever holds the handle; else the one person with that name
+// who has no handle of that kind, who gains it; else someone new with it, in the act's own batch, only when it is kept.
+//
 // A comment may sit somewhere other than the thread itself (migrations/0013_anchors.sql): under another comment (a
 // reply), as an answer to a question of the thread's page, or on words of a version of the page. `comment` checks
 // the place in its own INSERT, under the same reader as the thread: a reader replies only under a comment they can
@@ -105,6 +111,7 @@
 import { LISTS, isList, type List } from "../site/app/standing.js";
 import { afterDone, firstOnOrAfter, todayIn, type Reminder, type Series } from "../site/app/reminders.js";
 import { outsideItems, type OutsideRow } from "./outside-store.ts";
+import type { ContactKind } from "../site/app/contacts.js";
 
 /** Where a thread came from: the site's note flow, something told to him in person, or his own. */
 export type Source = "talk" | "told" | "self";
@@ -418,13 +425,15 @@ export interface NewThread {
 export const NEXT_PERSON = "(SELECT COALESCE(MAX(number), 0) + 1 FROM people)";
 
 /**
- * Who a write names, as the store finds them: by a typed address, by the sync's number, by a told name, or no one. A
- * new thread's sender, and the person a distribution act was with (src/distribution-store.ts), are found this way.
+ * Who a write names, as the store finds them: by a typed address, by the sync's number, by a told name, by a handle
+ * with the name they show, or no one. A new thread's sender, and the person a distribution act was with
+ * (src/distribution-store.ts), are found this way; only an act names a handle.
  */
 export type Sender =
   | { readonly by: "email"; readonly email: string; readonly name: string | null }
   | { readonly by: "number"; readonly number: number }
   | { readonly by: "name"; readonly name: string }
+  | { readonly by: "contact"; readonly kind: ContactKind; readonly value: string; readonly name: string }
   | null;
 
 function senderOf(thread: NewThread): Sender {
@@ -439,14 +448,27 @@ function sameName(column: string, name: string, p: Params): string {
   return `lower(trim(${column})) = lower(${p.add(name.trim())})`;
 }
 
+/** The person who holds a handle, as an SQL expression for their id (NULL while nobody does). */
+function holderOf(kind: ContactKind, value: string, p: Params): string {
+  return `(SELECT person_id FROM contacts WHERE kind = ${p.add(kind)} AND value = ${p.add(value)})`;
+}
+
 /**
- * The person a write names, as two parts of its batch: the statement that makes them when they are new (null when
- * nothing is made), run first, and the SQL expression for their id, bound into the write itself. `when` is a
- * condition the write needs, so nobody is made for a write that isn't kept.
+ * The person a write names, as parts of its batch: the statements that make them when they are new and give them the
+ * handle that named them (none when nothing is written), run first and in order, and the SQL expression for their id,
+ * bound into the write itself. `when` is a condition the write needs, so nobody is made and no handle is kept for a
+ * write that isn't kept. `handle` is the index in `make` of the statement that keeps a handle, whose changes say
+ * whether this write gave its person one; null when the sender names none.
  */
-export function personOf(db: D1Database, sender: Sender, now: string, when: (p: Params) => string, into: Params): { make: D1PreparedStatement | null; id: string } {
-  if (sender === null) return { make: null, id: "NULL" };
-  if (sender.by === "number") return { make: null, id: `(SELECT id FROM people WHERE number = ${into.add(sender.number)})` };
+export function personOf(
+  db: D1Database,
+  sender: Sender,
+  now: string,
+  when: (p: Params) => string,
+  into: Params,
+): { make: D1PreparedStatement[]; id: string; handle: number | null } {
+  if (sender === null) return { make: [], id: "NULL", handle: null };
+  if (sender.by === "number") return { make: [], id: `(SELECT id FROM people WHERE number = ${into.add(sender.number)})`, handle: null };
   const id = crypto.randomUUID();
   const p = new Params();
   if (sender.by === "email") {
@@ -457,7 +479,31 @@ export function personOf(db: D1Database, sender: Sender, now: string, when: (p: 
        ON CONFLICT (email) DO NOTHING`,
       p,
     );
-    return { make, id: `(SELECT id FROM people WHERE email = ${into.add(sender.email)})` };
+    return { make: [make], id: `(SELECT id FROM people WHERE email = ${into.add(sender.email)})`, handle: null };
+  }
+  if (sender.by === "contact") {
+    // Whoever holds the handle is the person, renamed by nothing. Else the one person with the name, unless they have
+    // a handle of that kind already (then they are someone else); else someone new. The handle then goes to whoever
+    // has none of that kind, so after these two statements its holder is the person, in every case the write is kept.
+    const name = sender.name.trim();
+    const joins = (q: Params): string =>
+      `(SELECT COUNT(*) FROM people WHERE ${sameName("name", name, q)}) = 1
+       AND NOT EXISTS (SELECT 1 FROM contacts JOIN people ON people.id = contacts.person_id WHERE ${sameName("people.name", name, q)} AND contacts.kind = ${q.add(sender.kind)})`;
+    const make = statement(
+      db,
+      `INSERT INTO people (id, number, email, name, created_at) SELECT ${p.add(id)}, ${NEXT_PERSON}, NULL, ${p.list([name, now])}
+       WHERE ${holderOf(sender.kind, sender.value, p)} IS NULL AND NOT (${joins(p)}) AND ${when(p)}`,
+      p,
+    );
+    const k = new Params();
+    const person = `COALESCE(${holderOf(sender.kind, sender.value, k)}, (SELECT id FROM people WHERE id = ${k.add(id)}), (SELECT id FROM people WHERE ${sameName("name", name, k)}))`;
+    const fill = statement(
+      db,
+      `INSERT INTO contacts (person_id, kind, value, added_at, added_by) SELECT ${person}, ${k.list([sender.kind, sender.value, now])}, 'sync'
+       WHERE ${when(k)} ON CONFLICT DO NOTHING`,
+      k,
+    );
+    return { make: [make, fill], id: holderOf(sender.kind, sender.value, into), handle: 1 };
   }
   // A told name joins the one person who has it; none, or several, make a new person.
   const make = statement(
@@ -466,7 +512,7 @@ export function personOf(db: D1Database, sender: Sender, now: string, when: (p: 
      WHERE (SELECT COUNT(*) FROM people WHERE ${sameName("name", sender.name, p)}) <> 1 AND ${when(p)}`,
     p,
   );
-  return { make, id: `COALESCE((SELECT id FROM people WHERE id = ${into.add(id)}), (SELECT id FROM people WHERE ${sameName("name", sender.name, into)}))` };
+  return { make: [make], id: `COALESCE((SELECT id FROM people WHERE id = ${into.add(id)}), (SELECT id FROM people WHERE ${sameName("name", sender.name, into)}))`, handle: null };
 }
 
 /** The ask whose thread has the id bound in is open, as a condition any statement can hold. */
@@ -522,7 +568,7 @@ function createStatements(db: D1Database, thread: NewThread, actor: Actor, now: 
     e,
   );
   const kept = actor === "owner" || actor === "sync" ? ruleStatements(db, id, actor, now) : [];
-  return { statements: [...(person.make === null ? [] : [person.make]), insert, event, ...kept], row: person.make === null ? 0 : 1 };
+  return { statements: [...person.make, insert, event, ...kept], row: person.make.length };
 }
 
 /**
@@ -1800,8 +1846,8 @@ export async function addNote(db: D1Database, address: PublicAddress, note: Visi
   );
   const u = new Params();
   const touch = statement(db, `UPDATE threads SET activity_at = ${u.add(now)} WHERE id = (SELECT thread_id FROM comments WHERE id = ${u.add(id)})`, u);
-  const results = await db.batch<{ id: string }>([...(person.make === null ? [] : [person.make]), insert, touch]);
-  return (results[person.make === null ? 0 : 1]?.results.length ?? 0) > 0;
+  const results = await db.batch<{ id: string }>([...person.make, insert, touch]);
+  return (results[person.make.length]?.results.length ?? 0) > 0;
 }
 
 /** A visitor's answer to a question of a public thread's page, as the door checked it, with the hash of their key. */
@@ -1891,6 +1937,8 @@ export interface PeopleRow {
   created_at: string;
   /** Their Gravatar, which the hourly run copies once they were invited (src/photos.ts); null while they have none. */
   photo_id: string | null;
+  /** Their handles, one JSON array of `{kind, value, by, at}` (`[]` for none), in no promised order (migrations/0030_contacts.sql). */
+  contacts: string;
   /**
    * Site notes they sent, things they told him, threads shared with them now and taken back, their comments and
    * notes, and the meetings they are in.
@@ -1924,6 +1972,8 @@ export interface PeopleRow {
  * were last in touch.
  */
 const PEOPLE_COLUMNS = `people.id, people.number, people.email, people.name, people.note, people.created_at, people.photo_id,
+  (SELECT json_group_array(json_object('kind', contacts.kind, 'value', contacts.value, 'by', contacts.added_by, 'at', contacts.added_at))
+   FROM contacts WHERE contacts.person_id = people.id) AS contacts,
   (SELECT COUNT(*) FROM threads WHERE threads.person_id = people.id AND threads.source = 'talk') AS sent,
   (SELECT COUNT(*) FROM threads WHERE threads.person_id = people.id AND threads.source = 'told') AS told,
   (SELECT COUNT(*) FROM members WHERE members.person_id = people.id AND members.removed_at IS NULL) AS invited,
@@ -1965,8 +2015,8 @@ export async function findPerson(db: D1Database, number: number): Promise<People
 }
 
 /**
- * People for a search, whoever was last in touch first: those whose name or address holds the words as typed,
- * ignoring case for ASCII letters, `%` and `_` matching only themselves. Up to `SEARCH_LIMIT`.
+ * People for a search, whoever was last in touch first: those whose name, address or a handle holds the words as
+ * typed, ignoring case for ASCII letters, `%` and `_` matching only themselves. Up to `SEARCH_LIMIT`.
  */
 export async function searchPeople(db: D1Database, words: string): Promise<PeopleRow[]> {
   const p = new Params();
@@ -1974,7 +2024,8 @@ export async function searchPeople(db: D1Database, words: string): Promise<Peopl
   return (
     await statement(
       db,
-      `SELECT ${PEOPLE_COLUMNS} FROM people WHERE (people.name LIKE ${pattern} ESCAPE '\\' OR people.email LIKE ${pattern} ESCAPE '\\')
+      `SELECT ${PEOPLE_COLUMNS} FROM people WHERE (people.name LIKE ${pattern} ESCAPE '\\' OR people.email LIKE ${pattern} ESCAPE '\\'
+         OR EXISTS (SELECT 1 FROM contacts WHERE contacts.person_id = people.id AND contacts.value LIKE ${pattern} ESCAPE '\\'))
        ${PEOPLE_ORDER} LIMIT ${SEARCH_LIMIT}`,
       p,
     ).all<PeopleRow>()
@@ -2079,6 +2130,57 @@ export async function editPerson(
   if (person.email !== null) return "has-email";
   const holder = await db.prepare("SELECT number FROM people WHERE email = ?1").bind(change.email).first<{ number: number }>();
   return holder === null ? person : { taken: holder.number };
+}
+
+/** Who keeps a handle: the owner, from his page, or the sync, which only ever fills one. */
+export type ContactAuthor = "owner" | "sync";
+
+/** A handle kept, cleared or refused: the person as they now stand, and whether this call kept a new value. */
+export type ContactResult =
+  | { readonly person: PeopleRow; readonly added: boolean }
+  | "no-person"
+  | "has-contact"
+  | { readonly taken: number };
+
+/**
+ * Keeps a person's handle of one kind, cleared with null. The owner sets, replaces and clears any; the sync only fills
+ * a kind the person has none of, so its different value is `has-contact`, and the same value again changes nothing.
+ * A handle another person holds is `taken` with their number (a site never is: people share one). `no-person` when
+ * nobody has the number. One conditional write, then a read that says why nothing changed.
+ */
+export async function setContact(db: D1Database, number: number, kind: ContactKind, value: string | null, by: ContactAuthor): Promise<ContactResult> {
+  const p = new Params();
+  let write: string;
+  if (value === null) {
+    write = `DELETE FROM contacts WHERE kind = ${p.add(kind)} AND person_id = (SELECT id FROM people WHERE number = ${p.add(number)})`;
+  } else {
+    const row = `SELECT id, ${p.list([kind, value, new Date().toISOString(), by])} FROM people WHERE number = ${p.add(number)}`;
+    // The sync's fill does nothing on any key it meets (its kind kept, or the handle someone else's); the owner's
+    // replaces his person's own value, and is held back by hand from a handle someone else holds, which no target names.
+    write =
+      by === "sync"
+        ? `INSERT INTO contacts (person_id, kind, value, added_at, added_by) ${row} ON CONFLICT DO NOTHING`
+        : `INSERT INTO contacts (person_id, kind, value, added_at, added_by) ${row}
+             AND NOT EXISTS (SELECT 1 FROM contacts AS held WHERE held.kind = ${p.add(kind)} AND held.value = ${p.add(value)} AND held.kind <> 'site'
+                             AND held.person_id <> people.id)
+           ON CONFLICT (person_id, kind) DO UPDATE SET value = excluded.value, added_at = excluded.added_at, added_by = excluded.added_by
+             WHERE contacts.value <> excluded.value`;
+  }
+  const changed = ((await statement(db, write, p).run()).meta.changes ?? 0) > 0;
+  const person = await findPerson(db, number);
+  if (person === null) return "no-person";
+  if (changed || value === null) return { person, added: changed && value !== null };
+  const kept = await db
+    .prepare("SELECT value FROM contacts WHERE kind = ?1 AND person_id = ?2")
+    .bind(kind, person.id)
+    .first<{ value: string }>();
+  if (kept !== null && kept.value === value) return { person, added: false };
+  if (kept !== null && by === "sync") return "has-contact";
+  const holder = await db
+    .prepare("SELECT people.number FROM contacts JOIN people ON people.id = contacts.person_id WHERE contacts.kind = ?1 AND contacts.value = ?2")
+    .bind(kind, value)
+    .first<{ number: number }>();
+  return holder === null ? { person, added: false } : { taken: holder.number };
 }
 
 /** An ask as its own calls find it by slug: its thread's id, number, title, space, state and main section. */
