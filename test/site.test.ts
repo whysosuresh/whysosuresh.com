@@ -30,6 +30,7 @@ const SERVED = [
   "app/card-paint.js",
   "app/card.js",
   "app/collections.js",
+  "app/contacts.js",
   "app/distribution.js",
   "app/journal.js",
   "app/keys.js",
@@ -71,7 +72,17 @@ const SERVED = [
 const SCRIPT_RESOURCES = ["https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"];
 
 /** The only addresses on another origin a site script links to. A link loads nothing, so the CSP leaves it out. */
-const SCRIPT_LINKS = ["https://cal.com/whysosuresh", "https://mail.google.com/mail/", "https://github.com/"];
+// A person's handles link to their profile on its network (app/contacts.js), each from its one profile address.
+const SCRIPT_LINKS = [
+  "https://cal.com/whysosuresh",
+  "https://mail.google.com/mail/",
+  "https://github.com/",
+  "https://www.linkedin.com/in/",
+  "https://x.com/",
+  "https://bsky.app/profile/",
+  "https://www.youtube.com/@",
+  "https://www.reddit.com/user/",
+];
 
 const originsOf = (urls: string[]): string => [...new Set(urls.map((url) => new URL(url).origin))].join(" ");
 
@@ -693,6 +704,17 @@ describe("wrangler.jsonc", () => {
 
   it("keeps Cloudflare's automatic request records off", () => {
     expect(text).toContain('"observability": { "enabled": true, "logs": { "invocation_logs": false } }');
+  });
+});
+
+describe("app/contacts.js, which the Worker and the command line import too", () => {
+  it("is plain data and pure functions: it imports nothing, touches no page, reads no clock, and only declares exports", () => {
+    const code = read("app/contacts.js").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    expect(code).not.toMatch(/^import /m);
+    expect(code).not.toMatch(/\b(document|window|location|navigator|globalThis|fetch|localStorage|sessionStorage|addEventListener|setTimeout|performance)\b/);
+    expect(code).not.toMatch(/Date\.now|new Date\(/);
+    const topLevel = code.split("\n").filter((line) => /^\S/.test(line));
+    expect(topLevel.filter((line) => !/^(export |\}|\]\);|const |function |  )/.test(line))).toEqual([]);
   });
 });
 

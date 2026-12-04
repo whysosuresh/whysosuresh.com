@@ -1,6 +1,7 @@
 // The inbox's command line (tools/inbox/), driven through its logic with a played fetch: each verb's request to
 // the threads' calls, by the thread's number, with the service token's two Access headers and the client id
-// wrangler.jsonc names; everyone, and one person by their number, read through the people calls; a told thread's
+// wrangler.jsonc names; everyone, and one person by their number, read through the people calls; a person's handle
+// filled through their contacts call, the person and contactAdded printed, a refusal naming its holder; a told thread's
 // person passed through an add; a thread shown with each comment's place passed through whole; a list followed through every page; an add answered line by line; a comment (for everyone
 // in the thread, or with --only-me for the owner alone) and an edit taking their words from stdin as they are; a page sent from a file as HTML, refused here past 16 MiB; a link set
 // and cleared; a meeting set by a day or a moment and cleared, and its people changed one call per flag, stopping at
@@ -13,7 +14,7 @@
 // made, and changed one call per flag (keep, take out, move to a place, a rule set or cleared, pinned, renamed,
 // described), stopping at the first refusal, with no verb that shares one or makes it public; a product's distribution
 // room read (stigmer when not named, --since passed through), acts sent one call a line from stdin with a result line
-// each, an act voided by its id, a platform's state sent with every field (a flag left out as null), and a week's
+// each carrying contactAdded, an act voided by its id, a platform's state sent with every field (a flag left out as null), and a week's
 // readings sent as one object, a flag's hyphens the metric's underscores; the Worker's refusals and the edge's passed through with a
 // non-zero exit; usage errors; and the secret in no line it prints. One run of the real entry point as a child
 // process proves Node runs the TypeScript as it is.
@@ -491,6 +492,35 @@ describe("people", () => {
   });
 });
 
+describe("contact", () => {
+  it("fills a person's handle through their contacts call, printing the person and contactAdded", async () => {
+    const answered = { person: { number: 7, name: "Meera", contacts: [{ kind: "github", value: "meera-k", by: "sync", at: "2026-12-04T00:00:00.000Z" }] }, contactAdded: true };
+    const { io, sent, out } = client([{ status: 200, body: answered }]);
+    expect(await run(["contact", "7", "github", "https://github.com/Meera-K"], io)).toBe(0);
+    expect(sent.map((one) => [one.method, one.url, one.body])).toEqual([
+      ["POST", `${ORIGIN}/threads/api/people/7/contacts`, JSON.stringify({ kind: "github", value: "https://github.com/Meera-K" })],
+    ]);
+    expect(out.map((line) => JSON.parse(line) as unknown)).toEqual([answered]);
+  });
+
+  it("passes a refusal through with exit 1, naming who holds a taken handle", async () => {
+    const taken = client([{ status: 409, body: { reason: "contact-taken", number: 31 } }]);
+    expect(await run(["contact", "7", "x", "@meerak"], taken.io)).toBe(1);
+    expect(taken.err).toEqual(["inbox: contact refused (409 contact-taken: person 31 holds it)"]);
+    const kept = client([{ status: 409, body: { reason: "has-contact" } }]);
+    expect(await run(["contact", "7", "x", "@other"], kept.io)).toBe(1);
+    expect(kept.err).toEqual(["inbox: contact refused (409 has-contact)"]);
+  });
+
+  it("is a usage error with a kind it doesn't know or anything missing, sending nothing", async () => {
+    for (const argv of [["contact"], ["contact", "7"], ["contact", "7", "hn", "meera"], ["contact", "07", "x", "@m"], ["contact", "7", "x"], ["contact", "7", "x", "@m", "more"]]) {
+      const { io, sent } = client([]);
+      expect([argv, await run(argv, io)]).toEqual([argv, 2]);
+      expect(sent).toEqual([]);
+    }
+  });
+});
+
 describe("add, naming a told thread's person", () => {
   it("passes the person's number through as given, and a refusal of a number nobody has, line by line", async () => {
     const told = { ref: "recorder:a:1", source: "told", name: "Noor", person: 7, title: "T", body: "B", space: null, status: "received" };
@@ -901,8 +931,8 @@ describe("acts", () => {
     const lines = [JSON.stringify({ ref: "engage:1" }), "", "not json", JSON.stringify({ ref: "engage:2" }), JSON.stringify({ ref: "engage:3" })];
     const { io, sent, out } = client(
       [
-        { status: 201, body: { act: ACT } },
-        { status: 200, body: { act: ACT } },
+        { status: 201, body: { act: ACT, contactAdded: false } },
+        { status: 200, body: { act: ACT, contactAdded: false } },
         { status: 400, body: { reason: "kind" } },
       ],
       { stdin: lines.join("\n") },
@@ -914,11 +944,19 @@ describe("acts", () => {
       ["POST", `${DISTRIBUTION}/acts`, lines[4]],
     ]);
     expect(out.map((line) => JSON.parse(line) as unknown)).toEqual([
-      { line: 1, status: 201, act: ACT },
+      { line: 1, status: 201, act: ACT, contactAdded: false },
       { line: 3, status: 0, reason: "not-json" },
-      { line: 4, status: 200, act: ACT },
+      { line: 4, status: 200, act: ACT, contactAdded: false },
       { line: 5, status: 400, reason: "kind" },
     ]);
+  });
+
+  it("prints contactAdded when the act gave its person the handle it named", async () => {
+    const line = JSON.stringify({ ref: "engage:9", person: { name: "Meera", contact: { kind: "bluesky", value: "@meera.example.social" } } });
+    const { io, sent, out } = client([{ status: 201, body: { act: ACT, contactAdded: true } }], { stdin: line });
+    expect(await run(["acts"], io)).toBe(0);
+    expect(sent.map((one) => one.body)).toEqual([line]);
+    expect(out.map((one) => JSON.parse(one) as unknown)).toEqual([{ line: 1, status: 201, act: ACT, contactAdded: true }]);
   });
 
   it("is a usage error with nothing on stdin, or with an argument", async () => {

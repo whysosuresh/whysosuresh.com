@@ -21,7 +21,8 @@
 // bucket, test/fixtures/thumb.jpg, one without) and a made-up release of each product, so http://localhost:8790/
 // shows every shape of item and /feed.xml its feed. Everyone in the seed is a person: Asha wrote
 // from the site and was then invited to the meetup thread, Dev K. told him something in person, Meera is invited
-// (with his own notes on her, and a photo, as the hourly run copies an invited person's Gravatar), he has his own photo
+// (with his own notes on her, a photo, as the hourly run copies an invited person's Gravatar, and how to reach her: a
+// GitHub he added and a Bluesky the sync filled), he has his own photo
 // (the site's icon, so the preview cards his page draws for the public threads show his face), Tomás wrote on the public thread with an address (Priya gave none, so she is no
 // person), and Rex's only note was junk he dropped, so Rex sits under the people only in dropped threads. Four
 // threads are meetings, set as the sync sets them, relative to now so Today always has some coming up: "Who owns
@@ -203,6 +204,18 @@ async function seed(): Promise<void> {
   };
   const meera = (await database.prepare("SELECT number FROM people WHERE email = ?1").bind(guest).first<{ number: number }>())?.number ?? 0;
   await toPerson(meera, { note: "Met at the infra meetup in October.\n\n- prefers async, writes long\n- owns pricing from Friday" });
+  // How to reach Meera: her GitHub he added from her page, and her Bluesky the sync filled, marked "via Claude".
+  for (const [as, contact] of [
+    ["owner", { kind: "github", value: "meera-example" }],
+    ["sync", { kind: "bluesky", value: "@meera.example.social" }],
+  ] as const) {
+    const response = await harness.fetch(`${THREADS}/threads/api/people/${meera}/contacts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: THREADS, "Cf-Access-Jwt-Assertion": harness.access.token(as === "owner" ? owner : harness.access.syncClaims()) },
+      body: new TextEncoder().encode(JSON.stringify(contact)),
+    });
+    if (!response.ok) throw new Error(`seeding a handle answered ${response.status}: ${await response.text()}`);
+  }
   // Meera has a Gravatar, kept as the hourly run keeps one for a person he invited (src/photos.ts), so a person's
   // photo shows on her comments, her page, the people and the thread's Share.
   const meeraPhoto = crypto.randomUUID();

@@ -1,7 +1,8 @@
 // The inbox's command-line client: how the recorder sync, and any session on Suresh's Mac, lists, adds, moves,
 // comments on, rewrites and reads the threads in Suresh's private inbox through the threads' calls
 // (src/threads.ts), naming each thread by its number, and reads the people he deals with (src/people.ts) by
-// theirs, without changing any, as the sync's Cloudflare Access service token. Its client
+// theirs, changing nothing about them but filling a handle they have none of (`contact`), as the sync's Cloudflare
+// Access service token. Its client
 // id is wrangler.jsonc's public var; its secret comes only from the environment (`INBOX_SYNC_CLIENT_SECRET`), is
 // sent only in the Access header, and is never printed or written anywhere. Every answer is one JSON line on
 // stdout; a refusal exits non-zero with the Worker's reason. Words (a comment, a summary, a main text) come on
@@ -27,6 +28,7 @@
 
 import { readFileSync } from "node:fs";
 import { LISTS } from "../../site/app/standing.js";
+import { CONTACT_KINDS } from "../../site/app/contacts.js";
 
 /** The threads' host, where the calls go (site/hosts.js). */
 export const ORIGIN = "https://hey.whysosuresh.com";
@@ -127,7 +129,14 @@ export const USAGE = `Usage: inbox <verb> [arguments]
   people                          everyone he deals with, whoever was last in touch first, one JSON line each;
                                   their counts include the meetings they are in (met)
   person <number>                 one person (by their number) with their threads and what they said, as
-                                  one JSON line; a thread they are in a meeting on has the role met
+                                  one JSON line; a thread they are in a meeting on has the role met; people and
+                                  person carry their handles (contacts: kind, value, by, at)
+  contact <person number> <${CONTACT_KINDS.map((known) => known.kind).join("|")}> <link or handle>
+                                  the person's handle of that kind filled, when they have none: prints the
+                                  person and contactAdded; the same handle again changes nothing, a different
+                                  one is refused (has-contact), as is a handle someone else holds
+                                  (contact-taken, with their number); changing or removing one is Suresh's own,
+                                  from his page
   asks                            every ask, drafts first, one JSON line each: its thread's number, title,
                                   slug, state, how many answered and when last
   ask <number> --slug <slug>      the thread (his own, its page the questions) made an ask, a draft at
@@ -167,8 +176,11 @@ export const USAGE = `Usage: inbox <verb> [arguments]
                                   in its space, and the newest Engage log thread
   acts                            acts from stdin, one JSON object per line ({"ref", "at", "product", "platform",
                                   "kind", "line"}, and "audience", "url", "conversation", "person" when known; a
-                                  person is a number or {"name"}); one call and one result line each; an act
-                                  whose ref is already there is answered as it stands, with status 200
+                                  person is a number, {"name"}, or {"name", "contact": {"kind", "value"}} with a
+                                  handle seen (not a site), which finds them first and is given to them when
+                                  they have none of its kind); one call and one result line each, with
+                                  contactAdded; an act whose ref is already there is answered as it stands,
+                                  with status 200
   act <id> --void                 the act voided: it stays in the log, and no read or count shows it
   platform <stigmer|capsjump> <platform> --state <active|warming|hold|later> [--note <text>] [--until <day>]
                                   [--pace <n>]
@@ -510,6 +522,21 @@ async function person(io: Io, secret: string, args: readonly string[]): Promise<
   return report(io, "person", await call(io, secret, `${PEOPLE}/${given}`, { method: "GET" }), null);
 }
 
+/** A person's handle filled by the sync, as the Worker answers it: the person and whether it was added now. */
+async function contact(io: Io, secret: string, args: readonly string[]): Promise<number> {
+  const [given, kind, value, ...rest] = args;
+  const kinds = CONTACT_KINDS.map((known) => known.kind as string);
+  if (given === undefined || !NUMBER_SHAPE.test(given) || kind === undefined || !kinds.includes(kind) || value === undefined || rest.length > 0) {
+    throw new Usage(`contact takes a person's number, a kind (${kinds.join(", ")}) and a link or handle`);
+  }
+  const answer = await call(io, secret, `${PEOPLE}/${given}/contacts`, { method: "POST", body: JSON.stringify({ kind, value }) });
+  if (answer.status === 409 && typeof answer.body.number === "number") {
+    io.err(`inbox: contact refused (409 ${reasonOf(answer)}: person ${answer.body.number} holds it)`);
+    return 1;
+  }
+  return report(io, "contact", answer, null);
+}
+
 /** Every ask, one line each, as the Worker answers them. */
 async function asks(io: Io, secret: string, args: readonly string[]): Promise<number> {
   if (args.length > 0) throw new Usage("asks takes nothing more");
@@ -789,7 +816,7 @@ async function acts(io: Io, secret: string, args: readonly string[]): Promise<nu
     }
     const answer = await call(io, secret, `${DISTRIBUTION}/acts`, { method: "POST", body: text });
     if (answer.status === 200 || answer.status === 201) {
-      io.out(JSON.stringify({ line, status: answer.status, act: answer.body.act ?? null }));
+      io.out(JSON.stringify({ line, status: answer.status, act: answer.body.act ?? null, contactAdded: answer.body.contactAdded === true }));
     } else {
       io.out(JSON.stringify({ line, status: answer.status, reason: reasonOf(answer) }));
       failed = true;
@@ -872,6 +899,7 @@ export async function run(argv: readonly string[], io: Io): Promise<number> {
     if (verb === "reminders") return await reminders(io, secret, args);
     if (verb === "people") return await people(io, secret, args);
     if (verb === "person") return await person(io, secret, args);
+    if (verb === "contact") return await contact(io, secret, args);
     if (verb === "asks") return await asks(io, secret, args);
     if (verb === "ask") return await ask(io, secret, args);
     if (verb === "collections") return await collections(io, secret, args);

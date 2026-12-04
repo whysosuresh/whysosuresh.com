@@ -2,7 +2,10 @@
 // and Cloudflare Access played for the threads' application. What it holds: the sync writes an act once by its
 // origin (a second write answers 200 with the act already there and makes nobody), names its person by number (404
 // for a number nobody has, writing nothing), by a name one person has (joining them) or by a name two people share or
-// nobody has (a new person with no address, who then counts it); a void sets `voided_at` once, and a voided act is in
+// nobody has (a new person with no address, who then counts it), or by a handle with a name: whoever holds the
+// handle, else the one person with that name and none of its kind, who gains it, else someone new with it, the answer
+// saying `contactAdded` (false on a replay, and a refused act making nobody and keeping no handle; a site is never
+// an act's handle); a void sets `voided_at` once, and a voided act is in
 // no read and no count; every field outside its shape is refused 400 naming it, and an act over its cap 413; a
 // platform write replaces the row and leaves its `event` act; a reading replaces its week's; the room answers one
 // product's platforms, its acts of the last 35 days newest first (or since a day, at most 90 back), its readings, the
@@ -194,6 +197,73 @@ describe("an act", () => {
   });
 });
 
+interface Kept {
+  act: Act;
+  contactAdded: boolean;
+}
+
+/** An act naming its person by a handle and a name; answers the act and whether it gave the person the handle. */
+async function withHandle(name: string, kind: string, value: string, status = 201, fields: Record<string, unknown> = {}): Promise<Kept> {
+  return answer<Kept>(await call("/distribution/acts", { as: "sync", body: actOf({ person: { name, contact: { kind, value } }, ...fields }) }), status);
+}
+
+async function handles(number: number): Promise<{ kind: string; value: string; by: string }[]> {
+  return ((await person(number)).person as Person & { contacts: { kind: string; value: string; by: string }[] }).contacts;
+}
+
+describe("an act's handle", () => {
+  it("is whoever holds it, renamed by nothing, even under another spelling of their name", async () => {
+    const first = await withHandle("Kiran Rao", "bluesky", "https://bsky.app/profile/Kiran.Example.Social/post/3x");
+    const number = first.act.person?.number ?? 0;
+    expect([first.contactAdded, await handles(number)]).toEqual([true, [{ kind: "bluesky", value: "kiran.example.social", by: "sync", at: expect.any(String) }]]);
+    const again = await withHandle("Kiraan R.", "bluesky", "@kiran.example.social");
+    expect([again.act.person, again.contactAdded]).toEqual([{ number, name: "Kiran Rao" }, false]);
+    expect((await everyone()).map((one) => one.name)).toEqual(["Kiran Rao"]);
+  });
+
+  it("else joins the one person with that name and none of its kind, who gains it", async () => {
+    const met = await write({ person: { name: "Noor Ali" } });
+    const number = met.person?.number ?? 0;
+    const named = await withHandle("  noor ali ", "reddit", "u/Noor_Ali");
+    expect([named.act.person?.number, named.contactAdded]).toEqual([number, true]);
+    expect((await handles(number)).map((one) => [one.kind, one.value])).toEqual([["reddit", "noor_ali"]]);
+    // Another kind joins the same way.
+    expect((await withHandle("Noor Ali", "x", "@noorali")).act.person?.number).toBe(number);
+    expect((await handles(number)).map((one) => one.kind)).toEqual(["x", "reddit"]);
+  });
+
+  it("else is someone new with it: nobody by that name, several, or the one by it holding another of its kind", async () => {
+    const holder = await withHandle("Asha", "github", "asha-one");
+    const other = await withHandle("Asha", "github", "asha-two");
+    expect(other.act.person?.number).not.toBe(holder.act.person?.number);
+    expect(other.contactAdded).toBe(true);
+    // Two people named Asha now: a third handle makes a third person rather than guessing.
+    const third = await withHandle("Asha", "x", "@asha3");
+    expect([holder.act.person?.number, other.act.person?.number]).not.toContain(third.act.person?.number);
+    const fresh = await withHandle("Lin Wu", "youtube", "@LinBuilds");
+    expect((await handles(fresh.act.person?.number ?? 0)).map((one) => one.value)).toEqual(["linbuilds"]);
+    expect((await everyone()).map((one) => one.name).sort()).toEqual(["Asha", "Asha", "Asha", "Lin Wu"]);
+  });
+
+  it("is kept once: a replay answers contactAdded false and makes nobody, and a refused act keeps no handle", async () => {
+    const fields = actOf({ person: { name: "Dev", contact: { kind: "x", value: "@devk" } } });
+    expect((await answer<Kept>(await call("/distribution/acts", { as: "sync", body: fields }), 201)).contactAdded).toBe(true);
+    const replay = await answer<Kept>(await call("/distribution/acts", { as: "sync", body: { ...fields, person: { name: "Dev", contact: { kind: "github", value: "devk" } } } }), 200);
+    expect(replay.contactAdded).toBe(false);
+    const database = await harness.db();
+    expect((await database.prepare("SELECT COUNT(*) AS n FROM contacts").first<{ n: number }>())?.n).toBe(1);
+    // An act refused before the store (the owner may not write) keeps nobody and no handle.
+    await call("/distribution/acts", { body: actOf({ person: { name: "Zed", contact: { kind: "x", value: "@zed" } } }) });
+    expect((await database.prepare("SELECT COUNT(*) AS n FROM contacts").first<{ n: number }>())?.n).toBe(1);
+    expect((await everyone()).map((one) => one.name)).toEqual(["Dev"]);
+  });
+
+  it("answers contactAdded false on an act naming its person by number or name", async () => {
+    const named = await answer<Kept>(await call("/distribution/acts", { as: "sync", body: actOf({ person: { name: "Kiran" } }) }), 201);
+    expect(named.contactAdded).toBe(false);
+  });
+});
+
 describe("a void", () => {
   it("sets voided_at once, keeps the act out of every read and count, and answers it unchanged the second time", async () => {
     const kept = await write();
@@ -246,6 +316,11 @@ describe("what an act may hold", () => {
     ["person", JSON.stringify(actOf({ person: { name: "" } }))],
     ["person", JSON.stringify(actOf({ person: { name: "A", email: "a@example.com" } }))],
     ["person", JSON.stringify(actOf({ person: "Kiran" }))],
+    ["person", JSON.stringify(actOf({ person: { name: "Kiran", contact: { kind: "site", value: "https://kiran.example/" } } }))],
+    ["person", JSON.stringify(actOf({ person: { name: "Kiran", contact: { kind: "bluesky", value: "not a handle" } } }))],
+    ["person", JSON.stringify(actOf({ person: { name: "Kiran", contact: { kind: "bluesky", value: null } } }))],
+    ["person", JSON.stringify(actOf({ person: { name: "Kiran", contact: { kind: "hn", value: "kiran" } } }))],
+    ["person", JSON.stringify(actOf({ person: { contact: { kind: "x", value: "@kiran" } } }))],
   ])("refuses 400 %s for %s", async (reason, raw) => {
     expect(await reasonOf(await call("/distribution/acts", { as: "sync", raw }))).toEqual([400, reason]);
     expect((await room()).acts).toEqual([]);

@@ -21,8 +21,12 @@
 // slug of lowercase letters, digits and hyphens, at most 30; `kind` one of the store's; `line` one plain sentence of
 // at most 200 characters. It may name an `audience`, its address (`url`) and the address of the post its replies hang
 // from (`conversation`), each at most 2,048, and the person it was with (`person`): a number (404 `no-person` when
-// nobody has it), or `{"name"}`, which joins the one person with that name or makes a new person with no address,
-// only when the act is kept. A void sets the act's `voided_at` once and answers it; a second void answers it unchanged.
+// nobody has it), `{"name"}`, which joins the one person with that name or makes a new person with no address, or
+// `{"name", "contact": {"kind", "value"}}`, a handle the run saw (any kind of site/app/contacts.js but a site, as a
+// profile link or the handle), which is whoever holds it, else the one person with that name and no handle of that
+// kind, who gains it, else someone new with it; all only when the act is kept. The answer says `contactAdded`, true
+// when this act gave its person the handle, so the run can name it in its hand-back. A void sets the act's
+// `voided_at` once and answers it; a second void answers it unchanged.
 //
 // A platform write replaces where it stands (`state` one of the store's, a `note` of one line at most 140, a day to
 // look again `until`, a `pace` of 1 to 14 acts of ours a week; each but the state may be null) and writes its `event`
@@ -59,7 +63,8 @@ import {
   type State,
 } from "./distribution-store.ts";
 import type { ThreadRow } from "./store.ts";
-import { MAX_ACT_BYTES, MAX_CHANGE_BYTES, MAX_PERSON_NAME, calendarDay, exactly, lengthRefusal, line, momentOf, readJson, refuse } from "./wire.ts";
+import { MAX_ACT_BYTES, MAX_CHANGE_BYTES, MAX_PERSON_NAME, calendarDay, exactly, lengthRefusal, line, momentOf, readContact, readJson, refuse } from "./wire.ts";
+import { namesOnePerson } from "../site/app/contacts.js";
 
 /** The days the room reads back by default: five weeks, so a week's pace and a quiet spell always see last week whole. */
 const ROOM_DAYS = 35;
@@ -167,10 +172,17 @@ export function readAct(value: unknown): NewAct | string {
     if (!Number.isInteger(who) || who < 1 || who > 999_999_999) return "person";
     person = { number: who };
   } else if (who !== null) {
-    const named = exactly(who, ["name"]);
+    // A name, or a name with the handle the act saw, which finds them first (never a site: people share one).
+    const named = exactly(who, ["name"]) ?? exactly(who, ["name", "contact"]);
     const name = named === null ? null : line(named.name, MAX_PERSON_NAME);
-    if (name === null) return "person";
-    person = { name };
+    if (named === null || name === null) return "person";
+    if ("contact" in named) {
+      const contact = readContact(named.contact);
+      if (contact === "contact" || contact.value === null || !namesOnePerson(contact.kind)) return "person";
+      person = { name, contact: { kind: contact.kind, value: contact.value } };
+    } else {
+      person = { name };
+    }
   }
   return { ref, at, product: given.product, platform, kind: kind as Kind, audience: audience as Audience | null, url, conversation, person, line: said };
 }
@@ -239,7 +251,7 @@ async function act(request: Request, env: Bindings): Promise<Response> {
   if (typeof given === "string") return refuse(400, given);
   const kept = await addAct(env.DB, given);
   if (kept === "no-person") return refuse(404, "no-person");
-  return json(kept.added ? 201 : 200, { act: actView(kept.act) });
+  return json(kept.added ? 201 : 200, { act: actView(kept.act), contactAdded: kept.contactAdded });
 }
 
 async function cancel(request: Request, id: string, env: Bindings): Promise<Response> {
