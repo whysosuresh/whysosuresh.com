@@ -8,7 +8,8 @@
 // kind, a kind proved only by an outside finish without help, any other origin skipped; a
 // reading's newest value and its change since the week before; phase two's time from its start to its day; one row per
 // platform, those with a state first, then any other an act names, a platform with no pace saying the people met there
-// this week; the Distribution collection's threads split by their summary's `Waiting on:`; the people
+// this week; the Distribution collection's threads split by their summary's `Waiting on:`, the condition a summary
+// waits on named once for the room and Today alike; the people
 // met in public, the team left out; the team's acts kept apart; how far back the room reads; and the room's
 // addresses.
 
@@ -42,6 +43,7 @@ import {
   teamLine,
   todayLine,
   waitingActs,
+  waitingOn,
   type Act,
   type PhaseTwo,
   type Platform,
@@ -300,6 +302,17 @@ describe("the work", () => {
       [6, "100 stars on the repository"],
     ]);
     expect(split.todo.map((one) => one.number)).toEqual([2, 3, 4, 5]);
+  });
+
+  it("names the condition a summary waits on, or nothing when the thread is his", () => {
+    expect(waitingOn("Decided: a launch post.\nWaiting on: onboarding shipping\nNext: draft it.")).toBe("onboarding shipping");
+    expect(waitingOn("Waiting on: developers he has met trying it")).toBe("developers he has met trying it");
+    expect(waitingOn("Waiting on: Suresh, to record it")).toBe("");
+    expect(waitingOn("Waiting on: nothing")).toBe("");
+    expect(waitingOn("Decided: a launch post.\nNext: draft it.")).toBe("");
+    expect(waitingOn("A summary in prose, with no lines.")).toBe("");
+    expect(waitingOn(null)).toBe("");
+    expect(waitingOn(undefined)).toBe("");
   });
 });
 

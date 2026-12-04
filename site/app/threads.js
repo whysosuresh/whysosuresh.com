@@ -243,6 +243,7 @@ import {
   teamLine,
   todayLine,
   waitingActs,
+  waitingOn,
 } from './distribution.js';
 import { FOLDED_KEY, MEETINGS_PATH, MORE_ROOMS, PEOPLE_ROOM, RAIL_WORDS, THREADS_PATH, TODAY_PATH, memberRail, ownerRail, phoneNote, readFolded, toggled } from './rail.js';
 import { addressOf, collectionInvitation, collectionPublicLines, collectionSeatsLine, collectionSeesLines, feedLines, invitation, invitationProblem, isAddress, levelOf, linkShown, listed, noteReply, publicLines, seatsLine, seesLines } from './share.js';
@@ -2148,13 +2149,14 @@ class Threads {
   }
 
   /**
-   * Open threads sorted into a tab that sat a week untouched, the longest first, but for one waiting on him and one
-   * with a reminder: he set the day it comes back, so it isn't sitting forgotten.
+   * Open threads sorted into a tab that sat a week untouched, the longest first, but for one waiting on him, one with
+   * a reminder and one whose summary waits on a condition: he set the day or the condition it comes back on, so it
+   * isn't sitting forgotten.
    */
   sat() {
     const cutoff = Date.now() - WEEK_MS;
     return [...this.threads.values()]
-      .filter((thread) => (thread.status === 'act' || thread.status === 'discuss') && !thread.waiting && !thread.reminder && new Date(thread.activityAt).getTime() <= cutoff)
+      .filter((thread) => (thread.status === 'act' || thread.status === 'discuss') && !thread.waiting && !thread.reminder && waitingOn(thread.summary) === '' && new Date(thread.activityAt).getTime() <= cutoff)
       .sort((a, b) => a.activityAt.localeCompare(b.activityAt));
   }
 
