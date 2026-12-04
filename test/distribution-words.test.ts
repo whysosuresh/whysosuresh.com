@@ -3,7 +3,9 @@
 // words; the next moves come in their order (waiting, a day reached, a week's pace short, a platform gone quiet, then
 // Stigmer's check day in phase two, and never while phase one runs), a quiet platform's pace row left out, a platform
 // on hold or for later never nagged about its pace; the pace counts only acts of ours others see, in his ISO week and
-// zone; the goal's buyer conversations count each conversation once and the week's peer replies only this week; a
+// zone; the goal's buyer conversations count each conversation once and the week's peer replies only this week;
+// phase one's finishes count each person once by a finish's origin, the team toward the twenty and never toward a
+// kind, a kind proved only by an outside finish without help, any other origin skipped; a
 // reading's newest value and its change since the week before; phase two's time from its start to its day; one row per
 // platform, those with a state first, then any other an act names, a platform with no pace saying the people met there
 // this week; the Distribution collection's threads split by their summary's `Waiting on:`; the people
@@ -13,6 +15,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DISTRIBUTION_ROUTE,
+  PHASE_ONE_FINISHERS,
   PHASE_TWO,
   READ_FROM,
   addDays,
@@ -20,6 +23,7 @@ import {
   daysLeftInWeek,
   deltaLine,
   distributionPath,
+  finishesLine,
   goalTime,
   metThisWeek,
   newestReading,
@@ -29,6 +33,7 @@ import {
   paceLine,
   peerRepliesThisWeek,
   peopleMet,
+  phaseOneFinishes,
   platformName,
   platformRows,
   quietAfter,
@@ -203,6 +208,27 @@ describe("the goal", () => {
     expect(stars).toEqual({ value: 9, week: "2026-W47", readAt: "2026-11-16T04:00:00.000Z", before: 7 });
     expect(newestReading(readings, "teams_trying")).toBeNull();
     expect([deltaLine({ value: 9, before: 7 }), deltaLine({ value: 7, before: 9 }), deltaLine({ value: 3, before: 3 }), deltaLine({ value: 3, before: null })]).toEqual(["+2 wk", "−2 wk", "±0 wk", ""]);
+  });
+
+  it("counts phase one's finishes by their origin: each person once, the team toward the twenty only, a kind proved by an outside unaided finish", () => {
+    const acts = [
+      act({ ref: "finish:12:tester:unaided", kind: "event", audience: "peer" }),
+      act({ ref: "finish:12:devops:helped", kind: "event", audience: "peer" }),
+      act({ ref: "finish:13:app:helped", kind: "event", audience: "peer" }),
+      act({ ref: "finish:14:devops:unaided", kind: "event", audience: "team" }),
+      act({ ref: "finish:15:no-app:unaided", kind: "event", audience: null }),
+      act({ ref: "meet:16:2026-12-02", kind: "event", audience: "peer" }),
+      act({ ref: "finish:17", kind: "event", audience: "peer" }),
+      act({ ref: "finish:18:founder:unaided", kind: "event", audience: "peer" }),
+      act({ ref: "finish:19:tester:alone", kind: "event", audience: "peer" }),
+      act({ ref: "finish:0:tester:unaided", kind: "event", audience: "peer" }),
+    ];
+    const finishes = phaseOneFinishes(acts);
+    expect(finishes).toEqual({ people: 4, outside: 3, kinds: { tester: true, devops: false, app: false, "no-app": true } });
+    expect(finishesLine(finishes)).toBe("3 outside the team · unaided: tester ✓ · DevOps – · with an app – · without an app ✓");
+    expect(phaseOneFinishes([])).toEqual({ people: 0, outside: 0, kinds: { tester: false, devops: false, app: false, "no-app": false } });
+    expect(finishesLine(phaseOneFinishes([]))).toBe("0 outside the team · unaided: tester – · DevOps – · with an app – · without an app –");
+    expect(PHASE_ONE_FINISHERS).toBe(20);
   });
 
   it("runs phase two's time from its start to its day", () => {
