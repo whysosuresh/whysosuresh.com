@@ -471,8 +471,21 @@ function lineText(line) {
 const HIS = /^(?:suresh|me|you|nothing|nobody|no one|none|-|—)\b/i;
 
 /**
- * The open threads of the Distribution collection, split: those whose living summary waits on a condition (its
- * `Waiting on:` line names something other than Suresh or nothing), with that condition, and every other, his to do.
+ * The condition a thread's living summary waits on: its `Waiting on:` line's words when they name something other
+ * than Suresh or nothing, else '' (the thread is his to do). The Distribution room splits its work by it, and Today
+ * leaves such a thread out of Sat a week, because he set what it comes back on.
+ * @param {string | null | undefined} summary
+ */
+export function waitingOn(summary) {
+  if (summary === null || summary === undefined) return '';
+  const waiting = summaryLines(summary)?.find((line) => line.label.toLowerCase() === 'waiting on');
+  const on = waiting === undefined ? '' : lineText(waiting).trim();
+  return on !== '' && !HIS.test(on) ? on : '';
+}
+
+/**
+ * The open threads of the Distribution collection, split: those whose living summary waits on a condition
+ * (`waitingOn`), with that condition, and every other, his to do.
  * @template {WorkThread} T
  * @param {readonly T[]} threads
  * @returns {{ gated: { thread: T, on: string }[], todo: T[] }}
@@ -483,10 +496,8 @@ export function splitWork(threads) {
   /** @type {T[]} */
   const todo = [];
   for (const thread of threads) {
-    const lines = thread.summary === null ? null : summaryLines(thread.summary);
-    const waiting = lines?.find((line) => line.label.toLowerCase() === 'waiting on');
-    const on = waiting === undefined ? '' : lineText(waiting).trim();
-    if (on !== '' && !HIS.test(on)) gated.push({ thread, on });
+    const on = waitingOn(thread.summary);
+    if (on !== '') gated.push({ thread, on });
     else todo.push(thread);
   }
   return { gated, todo };

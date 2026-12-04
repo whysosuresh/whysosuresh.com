@@ -52,7 +52,9 @@
 // never read, so `--signed-out` shows what its link opens. Distribution's room as a few days of the sync's runs leave
 // it, for both products: platforms in every state with paces, acts of ours, made-up people who wrote to us (one still
 // waiting on a reply, so Today and the rail carry it), a team act kept apart, weekly readings, a "Distribution"
-// collection whose threads wait on a condition or on him, and the quarter's Engage log. Reminders, set as the sync
+// collection whose threads wait on a condition or on him (two of them untouched for ten days, the Show HN one waiting
+// on a condition and the founder post waiting on nothing, so Today's Sat a week holds the founder post and leaves out
+// the one he set a condition on), and the quarter's Engage log. Reminders, set as the sync
 // sets them, relative to today in his zone: "Weekly onboarding turn" due today, "Weekly numbers" every week and due
 // since nine days ago (so Done lands on its next day after today), "Inbox review" every week moved by Later to two days
 // out, pricing for small teams once tomorrow, the done "Rename the inbox to threads" every two weeks and due today, and
@@ -672,6 +674,9 @@ async function seedDistribution(): Promise<void> {
     await asSync(`/${number}/text`, { field: "summary", text: summary });
     await asSyncTo(`/${work}/threads`, { add: number });
   }
+  // Ten days untouched: one waiting on a condition, which Sat a week leaves out, and one waiting on nothing, which it holds.
+  const old = new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString();
+  await (await harness.db()).prepare("UPDATE threads SET activity_at = ?1 WHERE origin_ref IN ('chat:seed-distribution-0', 'chat:seed-distribution-3')").bind(old).run();
   const log = ((await asSync("", { ref: "log:engage-2026-Q4", source: "self", status: "act", space: "stigmer", title: "Engage log, 2026 Q4", body: "One comment per run." })).thread as { number: number }).number;
   await asSync(`/${log}`, { action: "done" });
 }
