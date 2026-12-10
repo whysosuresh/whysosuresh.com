@@ -27,6 +27,9 @@ import { dayKey, isDay, lengthWords, startOf } from './meetings.js';
  * @typedef {string | undefined} Locale
  */
 
+/** The Events room's address: his alone, as Distribution's is. */
+export const EVENTS_PATH = '/events';
+
 /** Every state an event may be in, in the order the picker offers them. Wire ids: never renamed. */
 export const STATES = /** @type {const} */ (['found', 'applied', 'waitlist', 'going', 'skipped', 'went']);
 

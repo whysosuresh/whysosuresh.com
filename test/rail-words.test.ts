@@ -1,5 +1,6 @@
 // What the menu down the left lays out and says (site/app/rail.js). What it holds: his rooms in two groups, Today,
-// Threads and Distribution first, Distribution's waiting count a pill and never a grey number, and none at 0; his five
+// Threads, Distribution and Events first, Distribution's waiting count and Events' needs each a pill and never a grey
+// number, and none at 0; his five
 // spaces and his pinned collections with All collections at the end, which is where he is in a collection he hasn't
 // pinned; Meetings always his, an invited person's only while they have one or are on it; an invited person's open
 // threads only, each with its status's mark and its title with no number; a section with nothing in it not drawn; a
@@ -33,6 +34,7 @@ function owner(given: Partial<OwnerInput> = {}): OwnerInput {
     only: null,
     today: 7,
     waiting: 3,
+    events: 4,
     meetings: 1,
     asks: 2,
     people: 12,
@@ -72,10 +74,10 @@ const current = (rail: Rail): string[] => [...rail.groups.flat(), ...rail.sectio
 const sectionOf = (rail: Rail, id: string) => rail.sections.find((section) => section.id === id);
 
 describe("his menu", () => {
-  it("puts Today, Threads and Distribution first, then Meetings, Asks, People and Journal", () => {
+  it("puts Today, Threads, Distribution and Events first, then Meetings, Asks, People and Journal", () => {
     const rail = ownerRail(owner());
     expect(rail.groups.map(labels)).toEqual([
-      ["Today", "Threads", "Distribution"],
+      ["Today", "Threads", "Distribution", "Events"],
       ["Meetings", "Asks", "People", "Journal"],
     ]);
   });
@@ -88,12 +90,20 @@ describe("his menu", () => {
     expect(ownerRail(owner()).groups[0]?.[0]).toMatchObject({ count: 7, badge: null });
   });
 
+  it("draws what Events needs (to apply, to answer) as a pill at /events, and nothing at 0", () => {
+    const events = (n: number) => ownerRail(owner({ events: n })).groups[0]?.[3];
+    expect(events(4)).toMatchObject({ id: "events", href: "/events", icon: "ticket", count: null, badge: { count: 4, words: "4 events need you" } });
+    expect(events(1)).toMatchObject({ badge: { count: 1, words: "1 event needs you" } });
+    expect(events(0)).toMatchObject({ count: null, badge: null });
+  });
+
   it("counts every room but Threads and Journal, and keeps Meetings at 0", () => {
     const rail = ownerRail(owner({ meetings: 0 }));
     expect(rail.groups.flat().map((row) => [row.label, row.count])).toEqual([
       ["Today", 7],
       ["Threads", null],
       ["Distribution", null],
+      ["Events", null],
       ["Meetings", 0],
       ["Asks", 2],
       ["People", 12],
@@ -129,6 +139,7 @@ describe("his menu", () => {
     expect(on({ view: "list" })).toEqual(["Threads"]);
     expect(on({ view: "list", space: "company" })).toEqual(["Company"]);
     expect(on({ view: "distribution" })).toEqual(["Distribution"]);
+    expect(on({ view: "events" })).toEqual(["Events"]);
     expect(on({ view: "meetings" })).toEqual(["Meetings"]);
     expect(on({ view: "asks" })).toEqual(["Asks"]);
     expect(on({ view: "people" })).toEqual(["People"]);
@@ -241,6 +252,7 @@ describe("the phone's More", () => {
   it("lists the rooms under More in the menu's order, and the keyboard sheet's note names the same", () => {
     expect(MORE_ROOMS.map((room) => [room.go, room.label, room.href])).toEqual([
       ["distribution", "Distribution", "/distribution"],
+      ["events", "Events", "/events"],
       ["meetings", "Meetings", "/meetings"],
       ["asks", "Asks", "/asks"],
       ["people", "People", "/people"],
@@ -248,7 +260,7 @@ describe("the phone's More", () => {
       ["collections", "Collections", "/collections"],
     ]);
     expect(phoneNote(false)).toBe(
-      "Phones have no keys: every move is a button on the thread, and the bar along the bottom holds Today, Threads, Find, New and More (Distribution, Meetings, Asks, People, Journal, Collections).",
+      "Phones have no keys: every move is a button on the thread, and the bar along the bottom holds Today, Threads, Find, New and More (Distribution, Events, Meetings, Asks, People, Journal, Collections).",
     );
     expect(phoneNote(true)).toBe("Phones have no keys: the bar along the bottom holds your threads, your meetings and Find.");
   });
