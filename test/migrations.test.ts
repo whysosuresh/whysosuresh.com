@@ -279,7 +279,7 @@ describe("0007, the inbox retired a deploy later", () => {
     expect(await thread(harness, "00000000-0000-4000-8000-000000000007")).toBeNull();
     const after = (await database.prepare("SELECT * FROM threads WHERE id NOT IN (?1, ?2, ?3) ORDER BY number").bind("00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000005", "00000000-0000-4000-8000-000000000006").all<Record<string, unknown>>()).results;
     // Later migrations add a thread's last activity, its main section, who it is from, its meeting, its ask, its place
-    // on the home page and its public link; everything 0007 found stays as it was.
+    // on the home page, its public link, its reminder and its event; everything 0007 found stays as it was.
     expect(
       after.map(
         ({
@@ -301,6 +301,8 @@ describe("0007, the inbox retired a deploy later", () => {
           remind_start: _start,
           remind_on: _on,
           remind_every: _every,
+          event_state: _eventState,
+          event_self: _eventSelf,
           ...rest
         }) => rest,
       ),
@@ -867,5 +869,24 @@ describe("0030, how to reach a person", () => {
     await expect(keep("p2", "github", "dev", "visitor")).rejects.toThrow(/CHECK/);
     await expect(keep("nobody", "github", "dev")).rejects.toThrow(/FOREIGN KEY/);
     expect(await database.prepare("SELECT COUNT(*) AS n FROM contacts").first<{ n: number }>()).toEqual({ n: 4 });
+  });
+});
+
+describe("0031, events", () => {
+  it("leaves every earlier thread no event, nobody going, and every reader's thread says so", async () => {
+    harness = await startHarness({ through: "0030" });
+    const database = await harness.db();
+    await database.prepare("INSERT INTO threads (id, number, created_at, source, body, status) VALUES ('t1', 1, '2026-12-01T00:00:00.000Z', 'self', 'x', 'act')").run();
+    await database.prepare("INSERT INTO people (id, number, email, name, created_at) VALUES ('p1', 1, NULL, 'Kiran', '2026-12-01T00:00:00.000Z')").run();
+    await harness.migrate();
+    expect(await database.prepare("SELECT event_state, event_self FROM threads").all().then((r) => r.results)).toEqual([{ event_state: null, event_self: 0 }]);
+    expect(await database.prepare("SELECT COUNT(*) AS n FROM event_goers").first<{ n: number }>()).toEqual({ n: 0 });
+    expect((await threadsTab(harness, "act")).threads.map((row) => row.event)).toEqual([null]);
+    const go = (thread: string, person: string): Promise<unknown> =>
+      database.prepare("INSERT INTO event_goers (thread_id, person_id, added_at) VALUES (?1, ?2, '2026-12-10T00:00:00.000Z')").bind(thread, person).run();
+    await go("t1", "p1");
+    await expect(go("t1", "p1")).rejects.toThrow(/UNIQUE|PRIMARY KEY/);
+    await expect(go("t1", "nobody")).rejects.toThrow(/FOREIGN KEY/);
+    await expect(go("nothing", "p1")).rejects.toThrow(/FOREIGN KEY/);
   });
 });

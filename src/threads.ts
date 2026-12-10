@@ -29,6 +29,7 @@
 //                                             {"action": "close"}              owner and sync
 //                                             {"action": "read"}               owner: its answers marked read
 //   POST /threads/api/threads/<n>/reminder    {"start", "every"} | {"snooze": <day>} | {"action": "done", "on": <day>}   owner and sync
+//   POST /threads/api/threads/<n>/event       {"state", "self", "goers"}       owner and sync
 //   GET  /threads/api/asks                                                    owner and sync
 //   GET  /threads/api/reminders                                               owner and sync
 //   GET  /threads/api/search?q=<words or a number>                            everyone
@@ -41,11 +42,12 @@
 //   GET  /threads/api/cards                                                   owner: every public thread's card stamp (src/cards.ts)
 //   GET  /threads/api/collections[/<n>], POST /threads/api/collections[/<n>[/threads]]   owner and sync; never invited people (src/collections.ts)
 //   GET  /threads/api/distribution?product=<p>, POST /threads/api/distribution/...   owner and sync read; sync writes; never invited people (src/distribution.ts)
+//   GET  /threads/api/events                                                  owner and sync: the Events room (src/events.ts)
 //   POST /threads/api/threads/<n>/card?stamp=<hex>   a PNG                    owner: a public thread's preview card (src/cards.ts)
 //
 // An invited person reads only the threads they are in: every read takes the caller as its reader, and the
 // store's queries see no other thread, so one they aren't in answers 404 `no-thread`, exactly as a number never
-// used. Every call that isn't theirs (a move, a text, a link, a page, a meeting, a reminder, an add, a tab's list, the people) is refused
+// used. Every call that isn't theirs (a move, a text, a link, a page, a meeting, a reminder, an event, an add, a tab's list, the people) is refused
 // with 403 `owner-only` before anything is read, so the refusal says nothing about a number. What they see of a
 // thread is shaped here (`thread`, `commentView`, `eventView`): never a visitor's email, the origin, the issue
 // link, a drop reason, the owner's mail opening or an earlier version of any text, and never an "Only me"
@@ -135,6 +137,18 @@
 // due and since when, for the command line and the sync. Refusals: 400 `reminder` for a malformed call or a day gone
 // by; 404 `no-thread`; 409 `not-a-reminder` for a thread with none, `stale` for a Done on a day it is no longer due.
 // An invited person is refused both calls with 403 `owner-only` before anything is read.
+//
+// Any thread may be an event he might go to, his alone, and is one exactly when it has a state (site/app/events.js
+// names them: found, applied, waitlist, going, skipped, went). The owner and the sync set the whole of it at once
+// (`{"state", "self", "goers"}`: whether he goes himself, and who of us goes besides him, each a person's number or
+// `{"name"}` for someone new, always a new person, as a meeting's attendee by name is), or clear it (`{"state": null,
+// "self": false, "goers": []}`). Being a goer grants nothing, and the write never moves the thread: it stamps the last
+// activity and never the status. The owner's and the sync's thread says it (`event`: `{state, self, goers}`, the goers
+// by number, name and photo in name order; null while it is none), in its own call, every list and every collection's
+// read; an invited person's never holds the key, and the public, collection and ask answers never read it. Its history
+// line (`event-set`, with `from` and `to`) is his alone. Refusals: 400 `event` for a malformed call; 404 `no-thread`,
+// `no-person` for a number nobody has; 409 `not-an-event` for clearing a thread that is none. An invited person is
+// refused with 403 `owner-only` before anything is read.
 
 import { identify, type Caller, type Refusal } from "./access.ts";
 import type { Bindings } from "./bindings.ts";
@@ -145,6 +159,7 @@ import { handleJournal } from "./journal.ts";
 import { handlePeople, personView } from "./people.ts";
 import { collectionView, handleCollections, sharedView as sharedCollectionView } from "./collections.ts";
 import { handleDistribution } from "./distribution.ts";
+import { handleEvents } from "./events.ts";
 import { collectionsFor, collectionsOf, searchCollections } from "./collections-store.ts";
 import { addCard, listCards } from "./cards.ts";
 import { handlePhoto } from "./photos.ts";
@@ -183,10 +198,12 @@ import {
   markAskRead,
   setAskState,
   setLink,
+  setEvent,
   setMeeting,
   setReminder,
   snoozeReminder,
   reminderOf,
+  eventOf,
   unattend,
   uninvite,
   judgeNote,
@@ -203,6 +220,7 @@ import {
 import {
   MAX_BODY,
   MAX_CHANGE_BYTES,
+  MAX_EVENT_BYTES,
   MAX_TEXT_BYTES,
   MAX_PERSON_NAME,
   MAX_TITLE,
@@ -216,6 +234,7 @@ import {
   readOwnAdd,
   quoted,
   readAttendee,
+  readEvent,
   readMeeting,
   readReminder,
   refuse,
@@ -237,10 +256,10 @@ const MAX_SEARCH = 100;
  * the meetings at /meetings, the asks at /asks, the list at /threads/, a thread at /threads/<n> with its title after it or a public
  * thread's link at /threads/<key> (32 lowercase hex characters), everyone at
  * /people and a person at /people/<n> with their name after it, the collections at /collections and one at
- * /collections/<n> with its name after it), and nowhere else. Anything else goes to Today. The
+ * /collections/<n> with its name after it, distribution's rooms and the events at /events), and nowhere else. Anything else goes to Today. The
  * address is a bare path, so the sign-in lands on the host it was made on.
  */
-const NEXT_SHAPE = /^(?:\/|\/meetings|\/asks|\/journal(?:\/(?:\d{4}-\d{2}-\d{2}|\d{4}-W\d{2}|storylines(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)?))?|\/people(?:\/[1-9]\d{0,8}(?:-[a-z0-9-]{0,80})?)?|\/collections(?:\/[1-9]\d{0,8}(?:-[a-z0-9-]{0,80})?)?|\/distribution(?:\/capsjump)?|\/threads\/(?:[1-9]\d{0,8}(?:-[a-z0-9-]{0,80})?)?|\/threads\/[0-9a-f]{32})$/;
+const NEXT_SHAPE = /^(?:\/|\/meetings|\/asks|\/journal(?:\/(?:\d{4}-\d{2}-\d{2}|\d{4}-W\d{2}|storylines(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)?))?|\/people(?:\/[1-9]\d{0,8}(?:-[a-z0-9-]{0,80})?)?|\/collections(?:\/[1-9]\d{0,8}(?:-[a-z0-9-]{0,80})?)?|\/distribution(?:\/capsjump)?|\/events|\/threads\/(?:[1-9]\d{0,8}(?:-[a-z0-9-]{0,80})?)?|\/threads\/[0-9a-f]{32})$/;
 /** The largest page: claude.ai holds a page to "16MB or smaller", and 16 MiB is at least that. */
 export const MAX_PAGE_BYTES = 16 * 1024 * 1024;
 /** The only place a link, or a page's source, may point: an address on claude.ai. */
@@ -304,8 +323,9 @@ function thread(row: ThreadRow, reader: Reader): { readonly [key: string]: JsonV
     // opens one thread for, so they can't hand strangers a link he didn't give.
     shareKey: row.share_key,
     publicByNumber: row.public_by_number === 1,
-    // His reminder, after the invited person's return above, so their answer never holds the key.
+    // His reminder and his event, after the invited person's return above, so their answer never holds either key.
     reminder: reminderOf(row),
+    event: eventFacetView(row),
   };
 }
 
@@ -354,6 +374,17 @@ function meetingView(row: ThreadRow, reader: Reader): JsonValue {
         ? people.map((person) => (person.email !== null && person.email === reader.email ? { name: person.name, photo: person.photo, you: true } : { name: person.name, photo: person.photo }))
         : people.map((person) => ({ number: person.number, name: person.name, photo: person.photo })),
   };
+}
+
+/**
+ * A thread's event (one he might go to, not a line of its history) as the owner and the sync see it, its goers in name
+ * order as a meeting's people are; null while it is none.
+ */
+function eventFacetView(row: ThreadRow): JsonValue {
+  const event = eventOf(row);
+  if (event === null) return null;
+  const goers = event.goers.map((goer) => ({ ...goer, email: null })).sort(byName);
+  return { state: event.state, self: event.self, goers: goers.map((goer) => ({ number: goer.number, name: goer.name, photo: goer.photo })) };
 }
 
 /**
@@ -828,6 +859,18 @@ async function changeReminder(request: Request, number: number, env: Bindings, c
   return json(200, { thread: thread(changed, caller) });
 }
 
+/** Sets a thread's event, the whole of it, or clears it: the owner's and the sync's. Answers the thread. */
+async function changeEvent(request: Request, number: number, env: Bindings, caller: Writer): Promise<Response> {
+  const length = lengthRefusal(request, MAX_EVENT_BYTES);
+  if (length !== null) return length;
+  const asked = readEvent(await readJson(request));
+  if (asked === null) return refuse(400, "event");
+  const set = await setEvent(env.DB, number, asked.event, caller.caller);
+  if (set === "no-thread" || set === "no-person") return refuse(404, set);
+  if (set === "not-an-event") return refuse(409, set);
+  return json(200, { thread: thread(set, caller) });
+}
+
 /** Every thread with a reminder, soonest first, with today in his zone and whether each is due and since when. */
 async function reminders(env: Bindings): Promise<Response> {
   const today = todayIn(Date.now());
@@ -913,6 +956,9 @@ export async function handleThreads(request: Request, env: Bindings): Promise<Re
   if (url.pathname === "/threads/api/distribution" || url.pathname.startsWith("/threads/api/distribution/")) {
     return handleDistribution(request, url, env, who, (row) => thread(row, who));
   }
+  if (url.pathname === "/threads/api/events" || url.pathname.startsWith("/threads/api/events/")) {
+    return handleEvents(request, url, env, who, (row) => thread(row, who));
+  }
   if (url.pathname === "/threads/api/now") return handleNow(request, env, who);
   if (url.pathname === "/threads/api/photo") return handlePhoto(request, env, who);
   if (url.pathname === "/threads/api/push" || url.pathname.startsWith("/threads/api/push/")) return handlePush(request, url, env, who);
@@ -948,7 +994,7 @@ export async function handleThreads(request: Request, env: Bindings): Promise<Re
     const [, number = "", noteId = ""] = ruling;
     return NUMBER_SHAPE.test(number) ? judge(request, Number(number), noteId, env, who) : refuse(404, "no-thread");
   }
-  const route = /^\/threads\/api\/threads\/([^/]+)(?:\/(comments|text|pages|link|people|meeting|attendees|ask|reminder|card))?$/.exec(url.pathname);
+  const route = /^\/threads\/api\/threads\/([^/]+)(?:\/(comments|text|pages|link|people|meeting|attendees|ask|reminder|event|card))?$/.exec(url.pathname);
   if (route === null) return json(404, { reason: "not-found" });
   const [, given = "", part] = route;
   const readable = part === undefined || part === "people";
@@ -979,5 +1025,6 @@ export async function handleThreads(request: Request, env: Bindings): Promise<Re
   if (part === "attendees") return changeAttendees(request, number, env, who);
   if (part === "ask") return changeAsk(request, number, env, who);
   if (part === "reminder") return changeReminder(request, number, env, who);
+  if (part === "event") return changeEvent(request, number, env, who);
   return move(request, number, env, who);
 }

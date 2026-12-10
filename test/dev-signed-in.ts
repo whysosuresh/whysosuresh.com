@@ -59,7 +59,12 @@
 // since nine days ago (so Done lands on its next day after today), "Inbox review" every week moved by Later to two days
 // out, pricing for small teams once tomorrow, the done "Rename the inbox to threads" every two weeks and due today, and
 // "Who owns what", shared with the guest, every week from two days out, so `--member` shows that none of it reaches
-// them, and the first public thread every week from today, so `--signed-out` shows a stranger reads none of it. Nothing here is deployed or reaches Cloudflare: the harness refuses every outside request but Access's
+// them, and the first public thread every week from today, so `--signed-out` shows a stranger reads none of it. An
+// Events collection as the sync keeps it, relative to today in his zone: a morning two days out with four events on
+// top of each other (one he is going to, two that Kiran is down for at once), a seat applied for and one waitlisted
+// later, a day with no time beside a timed event, an evening clash that Tara is down for twice, an event with no date
+// yet, a past one he went to (with what came of it), one skipped and one nobody answered, a thread filed there with no
+// state, and an event shared with the guest, so `--member` shows that none of it reaches them. Nothing here is deployed or reaches Cloudflare: the harness refuses every outside request but Access's
 // played keys.
 
 import { readFileSync } from "node:fs";
@@ -707,10 +712,97 @@ async function seedReminders(): Promise<void> {
   if (open !== null) await asSync(`/${open.number}/reminder`, { start: today, every: 7 });
 }
 
+/** The Events room as the sync keeps it: events set in his zone's days from today, each with its state and who goes. */
+async function seedEvents(): Promise<void> {
+  const today = todayIn(Date.now());
+  const at = (days: number, time: string): string => `${addDays(today, days)}T${time}:00+05:30`;
+  const make = async (ref: string, title: string, status: string, summary: string | null = null): Promise<number> => {
+    const number = ((await asSync("", { ref, source: "self", status, space: "stigmer", title, body: "Found by the sync's search for events." })).thread as { number: number }).number;
+    if (summary !== null) {
+      const response = await harness.fetch(`${THREADS}/threads/api/threads/${number}/text`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": sync() },
+        body: new TextEncoder().encode(JSON.stringify({ field: "summary", text: summary })),
+      });
+      if (!response.ok) throw new Error(`seeding a summary answered ${response.status}`);
+    }
+    return number;
+  };
+  const when = async (number: number, moment: string | null, minutes: number | null, where: string | null): Promise<void> => {
+    if (moment !== null) await asSync(`/${number}/meeting`, { when: moment, minutes, where });
+  };
+  const set = async (number: number, state: string, self: boolean, goers: unknown[]): Promise<{ number: number }[]> =>
+    ((await asSync(`/${number}/event`, { state, self, goers })).thread as { event: { goers: { number: number }[] } }).event.goers;
+  const events = ((await asSyncTo("", { name: "Events", description: "Events we might go to; the order is the priority." })).collection as { number: number }).number;
+  const keep = (thread: number): Promise<Record<string, unknown>> => asSyncTo(`/${events}/threads`, { add: thread });
+
+  // Two days out, one morning: four events on top of each other. Kiran and Tara are made by name on the first write.
+  const ai = await make("event:seed-ai-meetup", "Event: AI builders meetup", "act");
+  await when(ai, at(2, "10:30"), null, "Hitec City");
+  const [kiran, tara] = await set(ai, "going", true, [{ name: "Kiran" }, { name: "Tara" }]);
+  const kiranNumber = kiran?.number ?? 0;
+  const taraNumber = tara?.number ?? 0;
+  const cloud = await make("event:seed-cloud-meet", "Event: Cloud users group", "received");
+  await when(cloud, at(2, "09:00"), null, "Gachibowli");
+  await set(cloud, "found", false, [kiranNumber]);
+  const qa = await make("event:seed-qa-club", "Event: Testing club", "received");
+  await when(qa, at(2, "09:30"), 150, null);
+  await set(qa, "found", false, []);
+  const infra = await make("event:seed-infra-group", "Event: Infra user group", "received");
+  await when(infra, at(2, "10:30"), null, "Madhapur");
+  await set(infra, "found", false, [kiranNumber]);
+  // Three days out, a seat applied for; eight days out, a waitlist and a day with no time beside it.
+  const agents = await make("event:seed-agents-day", "Event: Agents day", "act");
+  await when(agents, at(3, "14:00"), 240, "T-Hub");
+  await set(agents, "applied", true, []);
+  const summit = await make("event:seed-dev-summit", "Event: Developer summit", "act");
+  await when(summit, at(8, "10:00"), 480, "HICC");
+  await set(summit, "waitlist", false, [taraNumber]);
+  const hack = await make("event:seed-hack-night", "Event: Hack night", "received");
+  await when(hack, addDays(today, 8), null, null);
+  await set(hack, "found", false, []);
+  // Nine days out, an evening clash with Tara down for both.
+  const talks = await make("event:seed-lightning-talks", "Event: Lightning talks", "act");
+  await when(talks, at(9, "18:00"), 120, "Jubilee Hills");
+  await set(talks, "going", false, [taraNumber]);
+  const founders = await make("event:seed-founders-evening", "Event: Founders evening", "act");
+  await when(founders, at(9, "19:00"), 90, null);
+  await set(founders, "applied", false, [taraNumber]);
+  // No date yet.
+  const conf = await make("event:seed-conf", "Event: Open source conference", "received");
+  await set(conf, "found", false, []);
+  // Past: one he went to, one skipped, one nobody answered.
+  const went = await make("event:seed-went", "Event: Data meetup", "act", "Decided: Went; met 3 people.");
+  await when(went, at(-6, "10:00"), 180, "Kondapur");
+  await set(went, "went", true, [kiranNumber]);
+  await asSync(`/${went}`, { action: "done" });
+  const skipped = await make("event:seed-skipped", "Event: Mobile devs brunch", "act");
+  await when(skipped, at(-4, "11:00"), null, null);
+  await set(skipped, "skipped", false, []);
+  await asSync(`/${skipped}`, { action: "drop", reason: "Clashed with the release" });
+  const unanswered = await make("event:seed-unanswered", "Event: Product night", "act");
+  await when(unanswered, at(-2, "18:30"), 120, null);
+  await set(unanswered, "applied", true, []);
+  // Filed in Events by its title, with no state: the room asks about it.
+  const unset = await make("event:seed-unset", "Event: Design systems talk", "received");
+  for (const thread of [ai, cloud, infra, qa, agents, conf, summit, talks, founders, hack, unset, went, skipped, unanswered]) await keep(thread);
+  // One shared with the guest, so `--member` shows nothing of an event reaches them.
+  const shared = await make("event:seed-shared", "Event: Community breakfast", "act");
+  await when(shared, at(5, "08:30"), 90, "Banjara Hills");
+  await set(shared, "going", true, [kiranNumber]);
+  const response = await harness.fetch(`${THREADS}/threads/api/threads/${shared}/people`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: THREADS, "Cf-Access-Jwt-Assertion": harness.access.token(harness.access.ownerClaims()) },
+    body: new TextEncoder().encode(JSON.stringify({ add: { email: member ?? "meera@example.com", name: "Meera" } })),
+  });
+  if (!response.ok) throw new Error(`seeding a shared event answered ${response.status}`);
+}
+
 await seed();
 await seedCollections();
 await seedDistribution();
 await seedReminders();
+await seedEvents();
 const links = (
   await (await harness.db())
     .prepare("SELECT number, title, share_key, public_by_number FROM threads WHERE share_key IS NOT NULL ORDER BY number")

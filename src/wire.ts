@@ -2,14 +2,15 @@
 // checks, and an add or a move as the store's own intent (src/store.ts). What a thread is about is its `space`,
 // any of site/spaces.js. The sync's add and the owner's own add, from the threads page, have their own shapes
 // (`readAdd`, `readOwnAdd`). A meeting and its people have theirs too (`readMeeting`, `readAttendee`), and so do a
-// reminder (`readReminder`) and a person's handle (`readContact`, its kinds and shapes in site/app/contacts.js). Every refusal logs its status and reason only, nothing personal.
+// reminder (`readReminder`), an event (`readEvent`, its states in site/app/events.js) and a person's handle (`readContact`, its kinds and shapes in site/app/contacts.js). Every refusal logs its status and reason only, nothing personal.
 
 import { isEvery, type Series } from "../site/app/reminders.js";
 import { isContactKind, normalize, type ContactKind } from "../site/app/contacts.js";
+import { MAX_GOERS, isState } from "../site/app/events.js";
 import { isSpace } from "../site/spaces.js";
 import { json } from "./json.ts";
 import { isJson } from "./request.ts";
-import type { Attendee, Meeting, Move, NewThread } from "./store.ts";
+import type { Attendee, EventFacet, Meeting, Move, NewThread } from "./store.ts";
 
 /** A move is one small JSON object; anything larger is refused before it is read. */
 export const MAX_CHANGE_BYTES = 1024;
@@ -354,6 +355,41 @@ export function readAttendee(value: unknown): { readonly add: Attendee } | { rea
   }
   const removing = exactly(value, ["remove"]);
   return removing !== null && isPersonNumber(removing.remove) ? { remove: removing.remove } : null;
+}
+
+/**
+ * The largest event write: up to `MAX_GOERS` people, each possibly someone new by a name of up to `MAX_PERSON_NAME`
+ * characters, three bytes each in Telugu, which a move's 1 KiB can't hold.
+ */
+export const MAX_EVENT_BYTES = 4 * 1024;
+
+/**
+ * An event as the call sets it, the whole of it at once: `{"state", "self", "goers"}`, the state one of
+ * site/app/events.js's, `self` whether Suresh goes himself, and `goers` who of us goes besides him, each a person's
+ * number or `{"name"}` for someone People doesn't hold yet (always someone new), at most `MAX_GOERS`, nobody twice.
+ * `{"state": null, "self": false, "goers": []}` clears it. Null for anything else.
+ */
+export function readEvent(value: unknown): { readonly event: EventFacet | null } | null {
+  const fields = exactly(value, ["goers", "self", "state"]);
+  if (fields === null || typeof fields.self !== "boolean" || !Array.isArray(fields.goers)) return null;
+  const given: readonly unknown[] = fields.goers;
+  if (fields.state === null) return !fields.self && given.length === 0 ? { event: null } : null;
+  if (!isState(fields.state) || given.length > MAX_GOERS) return null;
+  const goers: Attendee[] = [];
+  const numbers = new Set<number>();
+  for (const goer of given) {
+    if (isPersonNumber(goer)) {
+      if (numbers.has(goer)) return null;
+      numbers.add(goer);
+      goers.push({ person: goer });
+      continue;
+    }
+    const named = exactly(goer, ["name"]);
+    const name = named === null ? null : line(named.name, MAX_PERSON_NAME);
+    if (name === null) return null;
+    goers.push({ name });
+  }
+  return { event: { state: fields.state, self: fields.self, goers } };
 }
 
 /** A change to a thread's reminder: set (or, null, cleared), moved for one time (Later), or marked done for the day it was due. */

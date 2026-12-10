@@ -9,8 +9,8 @@
 // nowhere. The threads' host (hey.whysosuresh.com) answers the two doors' JSON (/threads/api/, and the public threads'
 // and the asks' calls under /api/), and its root, Today, the door everyone signed in enters by, the rooms (/meetings,
 // /asks, /threads/ and the people pages, /people and /people/<n>, and the journal's /journal, a day, a week, the
-// storylines and a storyline, the collections, /collections and /collections/<n>, and distribution's /distribution and
-// /distribution/capsjump), every thread's address and every ask's (/ask/<slug>) with the threads page, the site's
+// storylines and a storyline, the collections, /collections and /collections/<n>, distribution's /distribution and
+// /distribution/capsjump, and the events' /events), every thread's address and every ask's (/ask/<slug>) with the threads page, the site's
 // headers (its CSP among them) and status 200, whatever the number, with no sign-in, because Access guards only the
 // threads' calls, never a thread's page; the home page's addresses answer the code's JSON 404 there. /me, Today's
 // old address, and /inbox, the threads' older one, lead nowhere on either host: no redirect, the site's 404 page. A
@@ -84,6 +84,7 @@ describe("each host answers only its own addresses", () => {
     "/collections/3",
     "/distribution",
     "/distribution/capsjump",
+    "/events",
     "/api/threads/1",
     "/api/threads/0123456789abcdef0123456789abcdef",
     "/api/asks/demo",
@@ -208,6 +209,7 @@ describe("the site's own files", () => {
     "/collections/999999999",
     "/distribution",
     "/distribution/capsjump",
+    "/events",
   ])(
     "answer %s on the threads' host with the threads page and the site's headers, with no sign-in",
     async (path) => {
@@ -261,7 +263,7 @@ describe("the site's own files", () => {
     expect(new URL(response.headers.get("location") ?? "", THREADS).pathname).toBe("/threads/");
   });
 
-  it.each(["/threads/042", "/threads/42/comments", "/threads/0123456789abcdef0123456789abcdef-title", "/threads/0123456789abcdef0123456789abcdef/x", "/threads/0123456789ABCDEF0123456789ABCDEF", "/threads/0", "/threads/nope", "/threads/people/07", "/threads/people/7/threads", "/threads/peoples", "/mex", "/people/07", "/people/7/threads", "/peoples", "/meetings/7", "/meetingsx", "/ask", "/ask/", "/askx", "/asksx", "/asks/7", "/ask/Upper", "/ask/-lead", "/ask/demo/7", "/journalx", "/journal/today", "/journal/2026-11-6", "/journal/2026-w44", "/journal/2026-11-06/edit", "/journal/storylines/", "/journal/storylines/The-Demo", "/journal/storylines/a/b", "/collectionsx", "/collections/0", "/collections/03", "/collections/x", "/collections/3/threads", "/distributionx", "/distribution/", "/distribution/stigmer", "/distribution/capsjump/x", "/distribution/CapsJump"])("answer %s on the threads' host with the site's 404 page", async (path) => {
+  it.each(["/threads/042", "/threads/42/comments", "/threads/0123456789abcdef0123456789abcdef-title", "/threads/0123456789abcdef0123456789abcdef/x", "/threads/0123456789ABCDEF0123456789ABCDEF", "/threads/0", "/threads/nope", "/threads/people/07", "/threads/people/7/threads", "/threads/peoples", "/mex", "/people/07", "/people/7/threads", "/peoples", "/meetings/7", "/meetingsx", "/ask", "/ask/", "/askx", "/asksx", "/asks/7", "/ask/Upper", "/ask/-lead", "/ask/demo/7", "/journalx", "/journal/today", "/journal/2026-11-6", "/journal/2026-w44", "/journal/2026-11-06/edit", "/journal/storylines/", "/journal/storylines/The-Demo", "/journal/storylines/a/b", "/collectionsx", "/collections/0", "/collections/03", "/collections/x", "/collections/3/threads", "/distributionx", "/distribution/", "/distribution/stigmer", "/distribution/capsjump/x", "/distribution/CapsJump", "/eventsx", "/events/", "/events/7"])("answer %s on the threads' host with the site's 404 page", async (path) => {
     const response = await harness.fetch(`${THREADS}${path}`, { redirect: "manual" });
     expect(response.status).toBe(404);
     expect(response.headers.get("content-type")).toContain("text/html");
