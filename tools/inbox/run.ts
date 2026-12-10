@@ -22,6 +22,10 @@
 // A reminder is set on a thread by the day it starts and its repeat in days, moved for one time, marked done for the
 // day it is due (read from the thread first, so a second Done is refused rather than skipping a time), and cleared;
 // `reminders` lists every one, soonest first, with whether it is due today in his zone.
+// An event (a thread he might go to) is set by its state, whether he goes and who of us goes, keeping what isn't
+// given from the thread as it stands, or cleared; `events` reads the Events room and lays it out by day with the
+// clashes and double bookings worked out by site/app/events.js, the rule the page draws by, so the sync's report and
+// the page never disagree.
 // This module is the logic, with fetch, the environment and
 // the streams handed in, so the tests drive it with a played fetch; tools/inbox/inbox.ts is the entry point
 // that hands it the real ones.
@@ -29,6 +33,7 @@
 import { readFileSync } from "node:fs";
 import { LISTS } from "../../site/app/standing.js";
 import { CONTACT_KINDS } from "../../site/app/contacts.js";
+import { STATES, clashes, doubleBooked, glance, isState, layout, needs, type EventThread } from "../../site/app/events.js";
 
 /** The threads' host, where the calls go (site/hosts.js). */
 export const ORIGIN = "https://hey.whysosuresh.com";
@@ -54,6 +59,8 @@ const ASKS = "/threads/api/asks";
 const REMINDERS = "/threads/api/reminders";
 /** A repeat in days as typed: 1 to 366, which the Worker checks again. */
 const EVERY_SHAPE = /^[1-9]\d{0,2}$/;
+/** Where the Events room lives. */
+const EVENTS = "/threads/api/events";
 /** Where the collections' calls live. */
 const COLLECTIONS = "/threads/api/collections";
 /** Where the journal's calls live. */
@@ -121,6 +128,19 @@ export const USAGE = `Usage: inbox <verb> [arguments]
   reminders                       every thread with a reminder, soonest due first, one JSON line each: its
                                   number, title, status, reminder ({start, on, every}), due and dueSince; a
                                   dropped thread's is never due
+  event <number> [--state <${STATES.join("|")}>] [--me | --not-me] [--goer <person number>]...
+                [--goer-new <name>]... [--no-goers]
+                                  the thread is an event: where it stands (found is not applied yet, applied is
+                                  a seat not confirmed), whether Suresh goes himself, and who of us goes (each
+                                  --goer a person by number, --goer-new someone People doesn't hold, always a
+                                  new person); what isn't given is kept from the thread as it stands, and any
+                                  goer flag replaces who goes; never moves the thread, so keep its status in
+                                  step yourself
+  event <number> --clear          the thread is no event, and nobody goes
+  events                          the Events room as one JSON line: today, the Events collection's number, the
+                                  days coming with each event and the day's clashes and doubleBooked, undated,
+                                  past (90 days), unanswered, unset (threads in Events with no state), needs
+                                  (to apply, to answer) and the room's glance line
   attendees <number> (--add <person number> | --new <name> | --remove <person number>)...
                                   the meeting's people changed, one call each in the order given: --add a
                                   person by their number, --new someone inbox people doesn't hold (a new
@@ -208,6 +228,8 @@ export interface Io {
   readonly err: (line: string) => void;
   /** The service token's client id. */
   readonly clientId: string;
+  /** The moment it is, read only by `events`; the machine's clock when not given. */
+  readonly now?: () => number;
 }
 
 /** The sync's client id, read from wrangler.jsonc's vars as the Worker reads it. */
@@ -471,6 +493,96 @@ async function reminders(io: Io, secret: string, args: readonly string[]): Promi
     return 1;
   }
   for (const one of Array.isArray(answer.body.reminders) ? (answer.body.reminders as unknown[]) : []) io.out(JSON.stringify(one));
+  return 0;
+}
+
+/** An event's goer as the Worker answers it, and as `event` sends it back. */
+interface Goer {
+  readonly number?: unknown;
+}
+
+/**
+ * A thread's event set, keeping what isn't given from the thread as it stands (its state, whether he goes, who goes),
+ * or cleared with --clear. The Worker replaces the whole of it, so the thread is read first.
+ */
+async function event(io: Io, secret: string, args: readonly string[]): Promise<number> {
+  const [given, ...rest] = args;
+  const number = numberOf("event", given);
+  const path = `${THREADS}/${number}/event`;
+  const send = async (change: unknown): Promise<number> => report(io, "event", await call(io, secret, path, { method: "POST", body: JSON.stringify(change) }), "thread");
+  if (rest.length === 1 && rest[0] === "--clear") return send({ state: null, self: false, goers: [] });
+  let state: string | null = null;
+  let self: boolean | null = null;
+  let goers: unknown[] | null = null;
+  for (let i = 0; i < rest.length; i += 1) {
+    const flag = rest[i] ?? "";
+    if (flag === "--me" || flag === "--not-me") {
+      if (self !== null) throw new Usage("event: --me and --not-me are given once");
+      self = flag === "--me";
+      continue;
+    }
+    if (flag === "--no-goers") {
+      goers = goers ?? [];
+      continue;
+    }
+    const value = rest[i + 1];
+    i += 1;
+    if (flag === "--state" && state === null && value !== undefined && isState(value)) state = value;
+    else if (flag === "--goer" && value !== undefined && NUMBER_SHAPE.test(value)) goers = [...(goers ?? []), Number(value)];
+    else if (flag === "--goer-new" && value !== undefined && value.trim() !== "") goers = [...(goers ?? []), { name: value }];
+    else throw new Usage(`event: unknown, repeated or malformed flag at ${flag} (a state is one of ${STATES.join(", ")})`);
+  }
+  if (rest.includes("--no-goers") && rest.some((flag) => flag === "--goer" || flag === "--goer-new")) throw new Usage("event: --no-goers can't go with --goer or --goer-new");
+  if (state === null && self === null && goers === null) {
+    throw new Usage("event takes a thread's number and --state, --me, --not-me, --goer, --goer-new or --no-goers, or --clear");
+  }
+  // What isn't given is the thread's own, read now.
+  const shown = await call(io, secret, `${THREADS}/${number}`, { method: "GET" });
+  if (shown.status !== 200) return report(io, "event", shown, null);
+  const now = (shown.body.thread as { event?: { state?: unknown; self?: unknown; goers?: unknown } | null } | undefined)?.event ?? null;
+  const keptState = state ?? (now !== null && typeof now.state === "string" ? now.state : null);
+  if (keptState === null) throw new Usage(`event: #${number} isn't an event yet, so it needs --state`);
+  const keptGoers = goers ?? (now !== null && Array.isArray(now.goers) ? (now.goers as Goer[]).map((goer) => goer.number) : []);
+  return send({ state: keptState, self: self ?? (now !== null && now.self === true), goers: keptGoers });
+}
+
+/** An event as `events` prints it: enough to report on and act on, by number. */
+function eventLine(thread: EventThread): Record<string, unknown> {
+  return {
+    number: thread.number,
+    title: thread.title,
+    status: thread.status,
+    when: thread.meeting?.when ?? null,
+    minutes: thread.meeting?.minutes ?? null,
+    where: thread.meeting?.where ?? null,
+    state: thread.event?.state ?? null,
+    self: thread.event?.self ?? false,
+    goers: (thread.event?.goers ?? []).map((goer) => ({ number: goer.number ?? null, name: goer.name })),
+    rank: thread.rank ?? null,
+  };
+}
+
+/** The Events room as one line, laid out by site/app/events.js: the days, each day's clashes and double bookings, and what needs him. */
+async function events(io: Io, secret: string, args: readonly string[]): Promise<number> {
+  if (args.length > 0) throw new Usage("events takes nothing more");
+  const answer = await call(io, secret, EVENTS, { method: "GET" });
+  if (answer.status !== 200) return report(io, "events", answer, null);
+  const now = (io.now ?? Date.now)();
+  const room = layout(Array.isArray(answer.body.events) ? (answer.body.events as EventThread[]) : [], now);
+  io.out(
+    JSON.stringify({
+      today: answer.body.today ?? null,
+      collection: answer.body.collection ?? null,
+      glance: glance(room, now, "en-IN"),
+      needs: needs(room),
+      days: room.days.map((day) => ({ key: day.key, events: day.events.map(eventLine), clashes: clashes(day), doubleBooked: doubleBooked(day) })),
+      undated: room.undated.map(eventLine),
+      past: room.past.map(eventLine),
+      unanswered: room.unanswered.map((thread) => thread.number),
+      unset: answer.body.unset ?? [],
+      truncated: answer.body.truncated === true,
+    }),
+  );
   return 0;
 }
 
@@ -897,6 +1009,8 @@ export async function run(argv: readonly string[], io: Io): Promise<number> {
     if (verb === "attendees") return await attendees(io, secret, args);
     if (verb === "remind") return await remind(io, secret, args);
     if (verb === "reminders") return await reminders(io, secret, args);
+    if (verb === "event") return await event(io, secret, args);
+    if (verb === "events") return await events(io, secret, args);
     if (verb === "people") return await people(io, secret, args);
     if (verb === "person") return await person(io, secret, args);
     if (verb === "contact") return await contact(io, secret, args);

@@ -1,0 +1,448 @@
+// @ts-check
+// Events, as one meaning that the threads page (site/app/threads.js), the Worker (src/wire.ts, src/events.ts) and the
+// inbox's command line (tools/inbox/run.ts) all read, so a clash or "to apply" never means two things. A thread is an
+// event exactly when it has a state (migrations/0031_events.sql): where it stands (`found`, not applied; `applied`,
+// the seat not confirmed; `waitlist`; `going`; `skipped`; `went`), whether Suresh goes himself (`self`) and who of us
+// goes besides him (`goers`, people by number). When and where it is is its meeting (site/app/meetings.js); a state is
+// never a second when. Every day here is a day in his zone (`ZONE` of site/app/reminders.js): the events are where he
+// lives, so a reader abroad still sees the morning they happen in. These are the rules and the words: the room's
+// layout (the days coming, each event's time, a day's lanes of hours, what clashes and who is down for two at once),
+// the line at the room's head, Today's line, the menu's count, a state's and a history line's words. Plain data and
+// pure functions with no clock: the moment it is read at is always given.
+
+import { ZONE, addDays, dayWords as reminderDayWords, daysBetween, todayIn } from './reminders.js';
+import { dayKey, isDay, lengthWords, startOf } from './meetings.js';
+
+/**
+ * @typedef {'found' | 'applied' | 'waitlist' | 'going' | 'skipped' | 'went'} State
+ * @typedef {{ number?: number, name: string | null, photo?: string | null }} Goer
+ * @typedef {{ state: State, self: boolean, goers: Goer[] }} Event
+ * @typedef {{ when: string, minutes: number | null, where: string | null }} When
+ * @typedef {{ number: number, title: string | null, status: string, summary?: string | null, meeting: When | null, event: Event | null, rank?: number | null }} EventThread
+ * @typedef {{ key: string, events: EventThread[] }} Day
+ * @typedef {{ days: Day[], undated: EventThread[], past: EventThread[], unanswered: EventThread[] }} Layout
+ * @typedef {{ self: true } | { number: number, name: string | null }} Who
+ * @typedef {{ who: Who, events: number[] }} DoubleBooking
+ * @typedef {{ number: number, lane: number, from: number, to: number, state: State, timed: boolean, lengthKnown: boolean }} Bar
+ * @typedef {string | undefined} Locale
+ */
+
+/** Every state an event may be in, in the order the picker offers them. Wire ids: never renamed. */
+export const STATES = /** @type {const} */ (['found', 'applied', 'waitlist', 'going', 'skipped', 'went']);
+
+/** A state as a chip says it. */
+export const STATE_WORDS = Object.freeze({ found: 'Not applied', applied: 'Applied', waitlist: 'Waitlist', going: 'Going', skipped: 'Skipped', went: 'Went' });
+
+/** A state as the picker explains it. */
+export const STATE_NOTES = Object.freeze({
+  found: 'Not applied yet',
+  applied: 'Applied, seat not confirmed',
+  waitlist: 'On the waitlist',
+  going: 'Seat confirmed, or open to all',
+  skipped: 'Not going',
+  went: 'Someone went',
+});
+
+/** The states of an event still on: skipped and went are done with, so they never clash. */
+const LIVE = new Set(['found', 'applied', 'waitlist', 'going']);
+
+/** The most people who go to one event, besides him. */
+export const MAX_GOERS = 12;
+
+/**
+ * How long an event with no length is taken to last: a morning. Longer on purpose than a meeting's hour
+ * (site/app/meetings.js): a meetup runs a morning, and when people are being split between events, a clash shown that
+ * wasn't costs less than one missed.
+ */
+export const EVENT_MINUTES = 180;
+
+/** How far back the room and Today read past events: what came of them stays near, the rest is in the threads. */
+export const PAST_DAYS = 90;
+
+/** The name of his collection that holds the events in his order, compared as collection names are, ignoring case. */
+export const EVENTS_COLLECTION = 'events';
+
+const MINUTE = 60000;
+
+/** Whether a value is a state. @param {unknown} value @returns {value is State} */
+export function isState(value) {
+  return typeof value === 'string' && /** @type {readonly string[]} */ (STATES).includes(value);
+}
+
+/** Whether a state is still on (not skipped, not went). @param {State} state */
+export function isLive(state) {
+  return LIVE.has(state);
+}
+
+/** When an event begins, as a moment, for sorting and lanes; a day with no time from its start in his zone. @param {When} meeting */
+function startAt(meeting) {
+  return startOf(meeting.when, ZONE);
+}
+
+/**
+ * When an event is taken to end: a day with no time at its last minute (it may be at any hour), a moment after its
+ * length, or after `EVENT_MINUTES` when none was said.
+ * @param {When} meeting
+ */
+function endAt(meeting) {
+  if (isDay(meeting.when)) return startOf(addDays(meeting.when, 1), ZONE);
+  return Date.parse(meeting.when) + (meeting.minutes ?? EVENT_MINUTES) * MINUTE;
+}
+
+/** Whether a dated event is over: its day before today in his zone, or its end gone by. @param {When} meeting @param {number} now */
+function isOver(meeting, now) {
+  if (isDay(meeting.when)) return meeting.when < todayIn(now);
+  return endAt(meeting) <= now;
+}
+
+/** The rank's order: picked ones first, by pick, then the rest by number. @param {EventThread} a @param {EventThread} b */
+function byRank(a, b) {
+  const [x, y] = [a.rank ?? null, b.rank ?? null];
+  if (x !== y) return x === null ? 1 : y === null ? -1 : x - y;
+  return a.number - b.number;
+}
+
+/** A day's order: by start, a day with no time first, then by rank. @param {EventThread} a @param {EventThread} b */
+function byStart(a, b) {
+  const [x, y] = [a.meeting, b.meeting];
+  if (x !== null && y !== null) {
+    const [dx, dy] = [isDay(x.when), isDay(y.when)];
+    if (dx !== dy) return dx ? -1 : 1;
+    const gap = startAt(x) - startAt(y);
+    if (gap !== 0) return gap;
+  }
+  return byRank(a, b);
+}
+
+/**
+ * The room's layout at a moment: the days coming in his zone, soonest first, each with its events by start, then by
+ * rank; the events with no date yet, by rank; the past ones of the last `PAST_DAYS`, newest first; and of those, the
+ * ones nobody answered (still not applied, applied, waitlisted or going), which ask "Did anyone go?". A thread that
+ * isn't an event is left out.
+ * @param {readonly EventThread[]} threads @param {number} now
+ * @returns {Layout}
+ */
+export function layout(threads, now) {
+  const today = todayIn(now);
+  const oldest = addDays(today, -PAST_DAYS);
+  /** @type {Map<string, EventThread[]>} */
+  const days = new Map();
+  /** @type {EventThread[]} */
+  const undated = [];
+  /** @type {EventThread[]} */
+  const past = [];
+  for (const thread of threads) {
+    if (thread.event === null) continue;
+    const meeting = thread.meeting;
+    if (meeting === null) {
+      undated.push(thread);
+      continue;
+    }
+    const key = dayKey(meeting.when, ZONE);
+    if (isOver(meeting, now)) {
+      if (key >= oldest) past.push(thread);
+      continue;
+    }
+    // An event that began before today and runs on is shown under today.
+    const shown = key < today ? today : key;
+    days.set(shown, [...(days.get(shown) ?? []), thread]);
+  }
+  const newest = (/** @type {EventThread} */ a, /** @type {EventThread} */ b) => startAt(/** @type {When} */ (b.meeting)) - startAt(/** @type {When} */ (a.meeting)) || b.number - a.number;
+  past.sort(newest);
+  return {
+    days: [...days.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, events]) => ({ key, events: events.sort(byStart) })),
+    undated: undated.sort(byRank),
+    past,
+    unanswered: past.filter((thread) => thread.event !== null && isLive(thread.event.state)),
+  };
+}
+
+/** A live dated event's span, as two moments. @param {EventThread} thread */
+function spanOf(thread) {
+  const meeting = /** @type {When} */ (thread.meeting);
+  return { from: startAt(meeting), to: endAt(meeting) };
+}
+
+/** Whether two events overlap in time. @param {EventThread} a @param {EventThread} b */
+function overlaps(a, b) {
+  const [x, y] = [spanOf(a), spanOf(b)];
+  return x.from < y.to && y.from < x.to;
+}
+
+/** The events of a day that are still on. @param {Day} day */
+function liveOf(day) {
+  return day.events.filter((thread) => thread.event !== null && thread.meeting !== null && isLive(thread.event.state));
+}
+
+/**
+ * The clashes on a day: groups of live events that overlap, each group the events joined by overlaps, by thread
+ * number in the day's order. An event with no length is taken to last `EVENT_MINUTES`; one with a day and no time may
+ * be at any hour, so it clashes with every live event that day. Skipped and went events never clash.
+ * @param {Day} day
+ * @returns {number[][]}
+ */
+export function clashes(day) {
+  const live = liveOf(day);
+  const group = live.map((_, index) => index);
+  const root = (/** @type {number} */ index) => {
+    let at = index;
+    while (group[at] !== at) at = /** @type {number} */ (group[at]);
+    return at;
+  };
+  for (let i = 0; i < live.length; i += 1) {
+    for (let j = i + 1; j < live.length; j += 1) {
+      if (overlaps(/** @type {EventThread} */ (live[i]), /** @type {EventThread} */ (live[j]))) group[root(j)] = root(i);
+    }
+  }
+  /** @type {Map<number, number[]>} */
+  const groups = new Map();
+  live.forEach((thread, index) => groups.set(root(index), [...(groups.get(root(index)) ?? []), thread.number]));
+  return [...groups.values()].filter((numbers) => numbers.length > 1);
+}
+
+/** Who goes to an event, him first when he does, then people by number. @param {Event} event @returns {Who[]} */
+function whoGoes(event) {
+  /** @type {Who[]} */
+  const who = event.self ? [{ self: true }] : [];
+  for (const goer of event.goers) if (goer.number !== undefined) who.push({ number: goer.number, name: goer.name });
+  return who;
+}
+
+/** One who's key, to match them across events. @param {Who} who */
+function whoKey(who) {
+  return 'self' in who ? 'self' : `p${who.number}`;
+}
+
+/**
+ * The double bookings on a day: each person (him or one of us) down for two or more live events that overlap, with
+ * those events by number, in the day's order. Louder than a clash: one person can't be in two rooms.
+ * @param {Day} day
+ * @returns {DoubleBooking[]}
+ */
+export function doubleBooked(day) {
+  const live = liveOf(day);
+  /** @type {Map<string, { who: Who, events: Set<number> }>} */
+  const found = new Map();
+  for (let i = 0; i < live.length; i += 1) {
+    for (let j = i + 1; j < live.length; j += 1) {
+      const [a, b] = [/** @type {EventThread} */ (live[i]), /** @type {EventThread} */ (live[j])];
+      if (!overlaps(a, b)) continue;
+      const theirs = new Set(whoGoes(/** @type {Event} */ (b.event)).map(whoKey));
+      for (const who of whoGoes(/** @type {Event} */ (a.event))) {
+        const key = whoKey(who);
+        if (!theirs.has(key)) continue;
+        const entry = found.get(key) ?? { who, events: new Set() };
+        entry.events.add(a.number).add(b.number);
+        found.set(key, entry);
+      }
+    }
+  }
+  const order = live.map((thread) => thread.number);
+  return [...found.values()]
+    .sort((x, y) => whoKey(x.who).localeCompare(whoKey(y.who), 'en', { numeric: true }))
+    .map((entry) => ({ who: entry.who, events: [...entry.events].sort((x, y) => order.indexOf(x) - order.indexOf(y)) }));
+}
+
+/** The minutes since his midnight on `key` that a moment is at, clamped to that day. @param {number} at @param {string} key */
+function minutesOn(at, key) {
+  const start = startOf(key, ZONE);
+  return Math.max(0, Math.min(24 * 60, Math.round((at - start) / MINUTE)));
+}
+
+/**
+ * A day's strip of hours: one bar per event, in minutes since his midnight, each in the first lane free when it
+ * begins, so events that overlap sit visibly one above the other. A day with no time spans the hours shown and sits
+ * in a lane of its own. Skipped and went events are drawn too, quietly; they take a lane but never clash.
+ * @param {Day} day
+ * @returns {{ bars: Bar[], lanes: number, from: number, to: number }}
+ */
+export function strip(day) {
+  /** @type {Bar[]} */
+  const bars = [];
+  /** @type {number[]} */
+  const laneEnds = [];
+  const timed = day.events.filter((thread) => thread.meeting !== null && thread.event !== null && !isDay(thread.meeting.when));
+  for (const thread of timed) {
+    const meeting = /** @type {When} */ (thread.meeting);
+    const from = minutesOn(startAt(meeting), day.key);
+    const to = Math.max(from + 15, minutesOn(endAt(meeting), day.key));
+    let lane = laneEnds.findIndex((end) => end <= from);
+    if (lane === -1) lane = laneEnds.push(to) - 1;
+    else laneEnds[lane] = to;
+    bars.push({ number: thread.number, lane, from, to, state: /** @type {Event} */ (thread.event).state, timed: true, lengthKnown: meeting.minutes !== null });
+  }
+  // The hours shown: the day's events rounded out to whole hours, at least four, 9 to 1 when nothing has a time.
+  const earliest = bars.length === 0 ? 9 * 60 : Math.min(...bars.map((bar) => bar.from));
+  const latest = bars.length === 0 ? 13 * 60 : Math.max(...bars.map((bar) => bar.to));
+  let from = Math.floor(earliest / 60) * 60;
+  let to = Math.ceil(latest / 60) * 60;
+  if (to - from < 4 * 60) to = Math.min(24 * 60, from + 4 * 60);
+  if (to - from < 4 * 60) from = to - 4 * 60;
+  for (const thread of day.events) {
+    if (thread.meeting === null || thread.event === null || !isDay(thread.meeting.when)) continue;
+    bars.push({ number: thread.number, lane: laneEnds.push(to) - 1, from, to, state: thread.event.state, timed: false, lengthKnown: false });
+  }
+  return { bars, lanes: Math.max(1, laneEnds.length), from, to };
+}
+
+/** Whether an event needs him: upcoming or undated and not applied, on a thread still open. @param {EventThread} thread */
+function toApply(thread) {
+  return thread.event !== null && thread.event.state === 'found' && thread.status !== 'done' && thread.status !== 'dropped';
+}
+
+/** Whether a past event needs him to say what came of it, on a thread still open. @param {EventThread} thread */
+function toAnswer(thread) {
+  return thread.status !== 'done' && thread.status !== 'dropped';
+}
+
+/**
+ * What needs him: the events coming (or with no date yet) he hasn't applied to, and the past ones nobody answered,
+ * each on a thread still open. The menu's pill is their sum; Today's line says each.
+ * @param {Layout} room
+ */
+export function needs(room) {
+  const coming = [...room.days.flatMap((day) => day.events), ...room.undated];
+  return { apply: coming.filter(toApply).length, answer: room.unanswered.filter(toAnswer).length };
+}
+
+/** "1 event", "5 events". @param {number} n @param {string} one @param {string} [many] */
+function count(n, one, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** "Sat 12 Dec", in his zone's year, in the reader's locale. @param {string} key @param {number} now @param {Locale} locale */
+export function dayWords(key, now, locale) {
+  return reminderDayWords(key, todayIn(now), locale);
+}
+
+/**
+ * The line at the room's head: "Next: Sat 12 Dec · 5 events, 1 going · 4 to apply · 1 seat waiting · 1 to answer".
+ * A seat waiting is an event applied to or waitlisted, coming or with no date yet. "Nothing coming up" leads when no
+ * day is ahead.
+ * @param {Layout} room @param {number} now @param {Locale} locale
+ */
+export function glance(room, now, locale) {
+  const next = room.days[0];
+  const parts = [];
+  if (next === undefined) parts.push('Nothing coming up');
+  else {
+    const going = next.events.filter((thread) => thread.event?.state === 'going').length;
+    parts.push(`Next: ${dayWords(next.key, now, locale)} · ${count(next.events.length, 'event')}${going > 0 ? `, ${going} going` : ''}`);
+  }
+  const { apply, answer } = needs(room);
+  const coming = [...room.days.flatMap((day) => day.events), ...room.undated];
+  const waiting = coming.filter((thread) => thread.event?.state === 'applied' || thread.event?.state === 'waitlist').length;
+  if (apply > 0) parts.push(`${apply} to apply`);
+  if (waiting > 0) parts.push(count(waiting, 'seat') + ' waiting');
+  if (answer > 0) parts.push(`${answer} to answer`);
+  return parts.join(' · ');
+}
+
+/**
+ * Today's one Events line, while something needs him: "3 to apply · 1 to answer · next Sat 12 Dec"; null when
+ * nothing does, so Today shows no row.
+ * @param {Layout} room @param {number} now @param {Locale} locale
+ */
+export function todayLine(room, now, locale) {
+  const { apply, answer } = needs(room);
+  if (apply === 0 && answer === 0) return null;
+  const next = room.days[0];
+  const name = next === undefined ? '' : dayName(next.key, now, locale);
+  const when = name === 'Today' || name === 'Tomorrow' ? name.toLowerCase() : name;
+  const parts = [apply > 0 ? `${apply} to apply` : '', answer > 0 ? `${answer} to answer` : '', when === '' ? '' : `next ${when}`];
+  return parts.filter((part) => part !== '').join(' · ');
+}
+
+/** "Today", "Tomorrow", or the day itself, in his zone. @param {string} key @param {number} now @param {Locale} locale */
+export function dayName(key, now, locale) {
+  const today = todayIn(now);
+  if (key === today) return 'Today';
+  if (key === addDays(today, 1)) return 'Tomorrow';
+  return dayWords(key, now, locale);
+}
+
+/** A day's header: "Sat 12 Dec · in 2 days", "Today", "Tomorrow · Sun 13 Dec". @param {string} key @param {number} now @param {Locale} locale */
+export function dayHead(key, now, locale) {
+  const today = todayIn(now);
+  if (key === today) return `Today · ${dayWords(key, now, locale)}`;
+  if (key === addDays(today, 1)) return `Tomorrow · ${dayWords(key, now, locale)}`;
+  const days = daysBetween(today, key);
+  return `${dayWords(key, now, locale)} · in ${count(days, 'day')}`;
+}
+
+/** "9:00 am", an event's time in his zone; "Time not set" for a day. @param {When} meeting @param {Locale} locale */
+export function timeWords(meeting, locale) {
+  if (isDay(meeting.when)) return 'Time not set';
+  return new Intl.DateTimeFormat(locale, { timeZone: ZONE, hour: 'numeric', minute: '2-digit' }).format(new Date(meeting.when));
+}
+
+/**
+ * The line under an event's time: its length (or "length not known") and where; a day with no time "may clash",
+ * because it may be at any hour.
+ * @param {When} meeting
+ */
+export function detailWords(meeting) {
+  const length = isDay(meeting.when) ? 'may clash' : meeting.minutes === null ? 'length not known' : lengthWords(meeting.minutes);
+  return [length, meeting.where ?? ''].filter((part) => part !== '').join(' · ');
+}
+
+/** "Pick 2", an event's place in his Events collection; never "#2", which names a thread. @param {number | null | undefined} rank */
+export function rankWords(rank) {
+  return rank === null || rank === undefined ? '' : `Pick ${rank}`;
+}
+
+/** Who goes, as one line: "You, Kiran", "Kiran and Asha", "Nobody yet". @param {Event} event */
+export function goersWords(event) {
+  const names = [...(event.self ? ['You'] : []), ...event.goers.map((goer) => goer.name?.trim() || 'someone')];
+  return names.length === 0 ? 'Nobody yet' : names.join(', ');
+}
+
+/** "Kiran is down for #138 and #139 at once", "You are down for …": a double booking said. @param {DoubleBooking} booking */
+export function doubleWords(booking) {
+  const who = 'self' in booking.who ? 'You are' : `${booking.who.name?.trim() || 'Someone'} is`;
+  const events = booking.events.map((number) => `#${number}`);
+  const list = events.length <= 2 ? events.join(' and ') : `${events.slice(0, -1).join(', ')} and ${events[events.length - 1]}`;
+  return `${who} down for ${list} at once`;
+}
+
+/** An event as a history line reads it: its state's words, and who goes. @param {unknown} value */
+function sideWords(value) {
+  if (typeof value !== 'object' || value === null) return null;
+  const side = /** @type {Record<string, unknown>} */ (value);
+  if (!isState(side.state)) return null;
+  const goers = Array.isArray(side.goers) ? side.goers : [];
+  /** @type {Event} */
+  const event = {
+    state: side.state,
+    self: side.self === true || side.self === 1,
+    // The store keeps them in no promised order, so they are read in name order, as the thread shows them.
+    goers: goers
+      .map((goer) => ({ name: typeof goer === 'object' && goer !== null && typeof goer.name === 'string' ? goer.name : null }))
+      .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '', 'en', { sensitivity: 'base' })),
+  };
+  return { state: STATE_WORDS[side.state], who: goersWords(event) };
+}
+
+/**
+ * An event's line in a thread's history, after who did it: "made it an event: Not applied", "marked the event Going →
+ * Went", "set who goes to the event: You, Kiran", "took it off Events". Null for an event that isn't an event's, or
+ * data not in the shape the store writes.
+ * @param {string} type @param {Record<string, unknown>} data
+ */
+export function eventEventWords(type, data) {
+  if (type !== 'event-set') return null;
+  const from = data.from === null ? null : sideWords(data.from);
+  const to = data.to === null ? null : sideWords(data.to);
+  if (data.to === null) return 'took it off Events';
+  if (to === null) return null;
+  if (from === null) return `made it an event: ${to.state}${to.who === 'Nobody yet' ? '' : `; ${to.who} going`}`;
+  const parts = [];
+  if (from.state !== to.state) parts.push(`marked the event ${from.state} → ${to.state}`);
+  if (from.who !== to.who) parts.push(`${parts.length === 0 ? 'set who goes to the event' : 'who goes'}: ${to.who}`);
+  return parts.length === 0 ? `set the event: ${to.state}` : parts.join('; ');
+}
+
+/** Whether a thread is an event he goes to himself: what Today's next-meeting card may show beside his meetings. @param {{ event?: Event | null }} thread */
+export function goingMyself(thread) {
+  return thread.event !== null && thread.event !== undefined && thread.event.state === 'going' && thread.event.self;
+}

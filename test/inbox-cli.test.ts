@@ -7,6 +7,8 @@
 // and cleared; a meeting set by a day or a moment and cleared, and its people changed one call per flag, stopping at
 // the first refusal; a reminder set once or every N days, moved for one time, cleared, and marked done for the day the
 // thread says it is due (read first, so a thread with none is refused without a write), and every reminder listed;
+// an event set keeping from the thread what isn't given (a thread that is none needing a state) and cleared, and the
+// Events room laid out by day with its clashes and double bookings by site/app/events.js;
 // every ask listed, a draft made from a thread under a slug, and an ask closed, with no verb that
 // opens one; the journal read, written on the version it was built on (a stale save printing the newest version and
 // exiting non-zero), a photo uploaded by its file's type and read back to a file byte for byte, a day's answers and the
@@ -600,6 +602,106 @@ describe("reminders", () => {
     [["remind", "42", "--clear", "now"]],
     [["remind", "x", "--clear"]],
     [["reminders", "--due"]],
+  ])("is a usage error for %j, sending nothing", async (argv) => {
+    const { io, sent } = client([]);
+    expect(await run(argv, io)).toBe(2);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("events", () => {
+  const facet = { state: "applied", self: true, goers: [{ number: 4, name: "Kiran", photo: null }] };
+
+  it("sets an event, keeping from the thread whatever isn't given, and any goer flag replaces who goes", async () => {
+    const shown = { status: 200, body: { thread: { ...THREAD, event: facet }, comments: [], events: [] } };
+    const done = { status: 200, body: { thread: { ...THREAD, event: facet } } };
+    const { io, sent, out } = client([shown, done, shown, done, shown, done, shown, done]);
+    expect(await run(["event", "42", "--state", "going"], io)).toBe(0);
+    expect(await run(["event", "42", "--not-me"], io)).toBe(0);
+    expect(await run(["event", "42", "--goer", "7", "--goer-new", "Tara"], io)).toBe(0);
+    expect(await run(["event", "42", "--state", "went", "--me", "--no-goers"], io)).toBe(0);
+    expect(sent.map((one) => [one.method, one.url, one.body === null ? null : JSON.parse(one.body)])).toEqual([
+      ["GET", `${THREADS}/42`, null],
+      ["POST", `${THREADS}/42/event`, { state: "going", self: true, goers: [4] }],
+      ["GET", `${THREADS}/42`, null],
+      ["POST", `${THREADS}/42/event`, { state: "applied", self: false, goers: [4] }],
+      ["GET", `${THREADS}/42`, null],
+      ["POST", `${THREADS}/42/event`, { state: "applied", self: true, goers: [7, { name: "Tara" }] }],
+      ["GET", `${THREADS}/42`, null],
+      ["POST", `${THREADS}/42/event`, { state: "went", self: true, goers: [] }],
+    ]);
+    expect(out.map((line) => JSON.parse(line).event)).toEqual([facet, facet, facet, facet]);
+  });
+
+  it("needs a state on a thread that isn't an event yet, sending nothing more, and clears one in one call", async () => {
+    const none = client([{ status: 200, body: { thread: { ...THREAD, event: null } } }]);
+    expect(await run(["event", "42", "--me"], none.io)).toBe(2);
+    expect(none.sent.map((one) => one.method)).toEqual(["GET"]);
+    const made = client([
+      { status: 200, body: { thread: { ...THREAD, event: null } } },
+      { status: 200, body: { thread: { ...THREAD, event: { state: "found", self: false, goers: [] } } } },
+    ]);
+    expect(await run(["event", "42", "--state", "found"], made.io)).toBe(0);
+    expect(made.sent[1]?.body).toBe(JSON.stringify({ state: "found", self: false, goers: [] }));
+    const cleared = client([{ status: 200, body: { thread: { ...THREAD, event: null } } }]);
+    expect(await run(["event", "42", "--clear"], cleared.io)).toBe(0);
+    expect(cleared.sent.map((one) => [one.method, one.url, one.body])).toEqual([["POST", `${THREADS}/42/event`, JSON.stringify({ state: null, self: false, goers: [] })]]);
+  });
+
+  it("passes the Worker's refusals through", async () => {
+    const missing = client([{ status: 404, body: { reason: "no-thread" } }]);
+    expect(await run(["event", "999", "--state", "found"], missing.io)).toBe(1);
+    expect(missing.err).toEqual(["inbox: event refused (404 no-thread)"]);
+    const nobody = client([{ status: 200, body: { thread: { ...THREAD, event: facet } } }, { status: 404, body: { reason: "no-person" } }]);
+    expect(await run(["event", "42", "--goer", "999"], nobody.io)).toBe(1);
+    expect(nobody.err).toEqual(["inbox: event refused (404 no-person)"]);
+  });
+
+  it("lays the room out by day with its clashes and double bookings, as the page does", async () => {
+    const at = (time: string) => new Date(`2026-12-12T${time}:00+05:30`).toISOString();
+    const event = (number: number, time: string, state: string, self = false, goers: number[] = []) => ({
+      ...THREAD,
+      number,
+      title: `Event ${number}`,
+      status: "act",
+      meeting: { when: at(time), minutes: null, where: null, attendees: [] },
+      event: { state, self, goers: goers.map((n) => ({ number: n, name: "Kiran", photo: null })) },
+      rank: number === 134 ? 1 : null,
+    });
+    const body = {
+      today: "2026-12-10",
+      collection: 7,
+      events: [event(138, "09:00", "found", false, [4]), event(134, "10:30", "going", true, [4]), { ...THREAD, number: 144, title: "Event 144", status: "received", meeting: null, event: { state: "found", self: false, goers: [] }, rank: 3 }],
+      truncated: false,
+      unset: [{ number: 150, title: "Event: Later" }],
+    };
+    const played = client([{ status: 200, body }]);
+    const io = { ...played.io, now: () => Date.parse("2026-12-10T12:00:00+05:30") };
+    expect(await run(["events"], io)).toBe(0);
+    expect(played.sent.map((one) => [one.method, one.url])).toEqual([["GET", `${ORIGIN}/threads/api/events`]]);
+    const printed = JSON.parse(played.out[0] ?? "{}");
+    expect(printed.glance).toBe("Next: Sat 12 Dec · 2 events, 1 going · 2 to apply");
+    expect(printed.needs).toEqual({ apply: 2, answer: 0 });
+    expect(printed.days.map((day: { key: string; events: { number: number }[]; clashes: number[][]; doubleBooked: unknown[] }) => [day.key, day.events.map((one) => one.number), day.clashes, day.doubleBooked])).toEqual([
+      ["2026-12-12", [138, 134], [[138, 134]], [{ who: { number: 4, name: "Kiran" }, events: [138, 134] }]],
+    ]);
+    expect(printed.days[0].events[1]).toEqual({ number: 134, title: "Event 134", status: "act", when: at("10:30"), minutes: null, where: null, state: "going", self: true, goers: [{ number: 4, name: "Kiran" }], rank: 1 });
+    expect(printed.undated.map((one: { number: number }) => one.number)).toEqual([144]);
+    expect([printed.collection, printed.unset, printed.past, printed.unanswered, printed.truncated]).toEqual([7, body.unset, [], [], false]);
+  });
+
+  it.each([
+    [["event", "42"]],
+    [["event", "42", "--state"]],
+    [["event", "42", "--state", "maybe"]],
+    [["event", "42", "--state", "found", "--state", "going"]],
+    [["event", "42", "--me", "--not-me"]],
+    [["event", "42", "--goer", "Kiran"]],
+    [["event", "42", "--goer-new", " "]],
+    [["event", "42", "--goer", "4", "--no-goers"]],
+    [["event", "42", "--clear", "now"]],
+    [["event", "x", "--clear"]],
+    [["events", "--upcoming"]],
   ])("is a usage error for %j, sending nothing", async (argv) => {
     const { io, sent } = client([]);
     expect(await run(argv, io)).toBe(2);
