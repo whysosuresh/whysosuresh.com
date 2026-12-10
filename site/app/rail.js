@@ -1,10 +1,11 @@
 // @ts-check
 // The threads page's menu down the left (site/app/threads.js draws it), as one shape for everyone signed in: the
-// rooms they use in groups, then sections that fold, then who they are. His rooms are Today, Threads and Distribution,
-// the three he opens every day, then Meetings, Asks, People and Journal; his sections are the five spaces and his pinned
+// rooms they use in groups, then sections that fold, then who they are. His rooms are Today, Threads, Distribution and
+// Events, the four he opens every day, then Meetings, Asks, People and Journal; his sections are the five spaces and his pinned
 // collections, with All collections at the end. A person he invited gets Shared with you, their meetings while they
 // have one, then the collections he shared with them and their open threads, each with a mark for where it stands and
-// no number. A grey number says how many; a pill says someone waits on him, which only Distribution's does. A section
+// no number. A grey number says how many; a pill says something waits on him: Distribution's, someone waiting on a
+// reply, and Events', an event to apply to or one nobody said whether anyone went to. A section
 // with nothing in it isn't drawn, and a folded one still shows the row the reader is on, so they never lose their
 // place. Which sections a browser folded is kept in it (`readFolded` reads what was kept). The phone's More sheet and
 // the keyboard sheet's note read one list of the rooms under More (`MORE_ROOMS`), so the two can't disagree. Plain data
@@ -13,6 +14,7 @@
 import { ASKS_PATH } from './asks.js';
 import { COLLECTIONS_PATH } from './collections.js';
 import { DISTRIBUTION_PATH } from './distribution.js';
+import { EVENTS_PATH } from './events.js';
 import { JOURNAL_PATH } from './journal.js';
 import { OPEN, STATUS_NAMES, listPath } from './standing.js';
 import { SPACES } from '../spaces.js';
@@ -21,7 +23,7 @@ import { SPACES } from '../spaces.js';
  * @typedef {import('./standing.js').Open} Open
  * @typedef {import('./standing.js').Status} Status
  * @typedef {import('./standing.js').Tab} Tab
- * @typedef {'today' | 'list' | 'distribution' | 'meetings' | 'asks' | 'people' | 'journal' | 'collections'} Room
+ * @typedef {'today' | 'list' | 'distribution' | 'events' | 'meetings' | 'asks' | 'people' | 'journal' | 'collections'} Room
  * @typedef {{ kind: 'room', id: Room } | { kind: 'space', id: string } | { kind: 'collection', id: number } | { kind: 'thread', id: number }} Goes
  * @typedef {Goes & { href: string, icon: string | null, label: string, count: number | null,
  *   badge: { count: number, words: string } | null, mark: { status: Open, words: string } | null, current: boolean }} Row
@@ -33,7 +35,7 @@ import { SPACES } from '../spaces.js';
  *   the thread or collection shown, and the space the Threads room is filtered to.
  * @typedef {{ number: number, name: string, threads: number, href: string }} Kept
  * @typedef {{ number: number, status: Status, title: string, href: string }} Theirs
- * @typedef {{ here: Here, tab: Tab, only: Open | null, today: number, waiting: number, meetings: number, asks: number,
+ * @typedef {{ here: Here, tab: Tab, only: Open | null, today: number, waiting: number, events: number, meetings: number, asks: number,
  *   people: number, collections: number, spaces: Readonly<Record<string, number>>, pinned: readonly Kept[],
  *   folded: readonly string[] }} OwnerInput
  * @typedef {{ here: Here, name: string | null, email: string, shared: number, meetings: number,
@@ -74,6 +76,7 @@ export const RAIL_WORDS = Object.freeze({
 /** @type {readonly MoreRoom[]} */
 export const MORE_ROOMS = Object.freeze([
   { go: 'distribution', href: DISTRIBUTION_PATH, icon: 'trend', label: 'Distribution' },
+  { go: 'events', href: EVENTS_PATH, icon: 'ticket', label: 'Events' },
   { go: 'meetings', href: MEETINGS_PATH, icon: 'cal', label: 'Meetings' },
   { go: 'asks', href: ASKS_PATH, icon: 'ask', label: 'Asks' },
   { go: 'people', href: PEOPLE_ROOM, icon: 'person', label: 'People' },
@@ -92,6 +95,11 @@ export function waitingWords(count) {
   return `${count} waiting on you`;
 }
 
+/** How Events' pill says what needs him. @param {number} count */
+export function eventsWords(count) {
+  return `${count} event${count === 1 ? '' : 's'} need${count === 1 ? 's' : ''} you`;
+}
+
 /** @param {Room} id @param {string} href @param {string | null} icon @param {string} label @param {boolean} current @param {number | null} [count] @returns {Row} */
 function room(id, href, icon, label, current, count = null) {
   return { kind: 'room', id, href, icon, label, count, badge: null, mark: null, current };
@@ -108,7 +116,7 @@ function section(id, rows, folded) {
 }
 
 /**
- * His menu: Today, Threads and Distribution (its waiting count a pill), then Meetings, Asks, People and Journal; the
+ * His menu: Today, Threads, Distribution (its waiting count a pill) and Events (what needs him, a pill), then Meetings, Asks, People and Journal; the
  * five spaces; his pinned collections and All collections, which is where he is in a collection he hasn't pinned too.
  * @param {OwnerInput} input
  * @returns {Rail}
@@ -120,6 +128,7 @@ export function ownerRail(input) {
     room('today', TODAY_PATH, 'sun', 'Today', view === 'today', input.today),
     room('list', THREADS_PATH, 'list', 'Threads', view === 'list' && here.space === null),
     { ...room('distribution', DISTRIBUTION_PATH, 'trend', 'Distribution', view === 'distribution'), badge: input.waiting > 0 ? { count: input.waiting, words: waitingWords(input.waiting) } : null },
+    { ...room('events', EVENTS_PATH, 'ticket', 'Events', view === 'events'), badge: input.events > 0 ? { count: input.events, words: eventsWords(input.events) } : null },
   ];
   const visited = [
     room('meetings', MEETINGS_PATH, 'cal', 'Meetings', view === 'meetings', input.meetings),

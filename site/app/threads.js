@@ -3,7 +3,7 @@
 // over on the threads' host at every room's address and every thread's). Its root, /, is the door everyone signed in
 // enters by, and the menu down the left is drawn for rooms, side by side at the top level (site/app/rail.js lays it
 // out): its head is the site, which leads to the home page's host (site/hosts.js), with New beside it, then Find, then
-// Today (/), Threads (/threads/) and Distribution (/distribution), then Meetings (/meetings), Asks (/asks), People
+// Today (/), Threads (/threads/), Distribution (/distribution) and Events (/events), then Meetings (/meetings), Asks (/asks), People
 // (/people) and Journal (/journal), then the five spaces and his pinned collections as sections that fold, and at its
 // foot his name, which opens the account menu (Your photo, Keyboard shortcuts). On a phone the bar holds Today,
 // Threads, Find, New and More, with every other room under More in the menu's order. His journal is his alone: the list of days week by week (/journal), a day or a week's chapter
@@ -12,8 +12,10 @@
 // the box and says so); the storylines' trail (/journal/storylines) and one storyline (/journal/storylines/the-demo);
 // and on Today the latest day's card, its countdowns from today in his own zone, and its question with a box to
 // answer it, kept with Undo. The views, each at its own address: Today
-// (/: the next meeting as a card, then threads waiting on him, new ones, and open threads
-// that sat a week untouched), the Threads room (/threads/, or /threads/?only=act&space=company: two tabs, Pending
+// (/: the next meeting as a card, then threads waiting on him, one line for the events that need him, new ones, and
+// open threads that sat a week untouched, an event never among them), the Events room (/events: each day's hours with
+// its events drawn on them, so a clash shows, then a row per event whose state and who goes are pickers, see
+// site/app/events.js), the Threads room (/threads/, or /threads/?only=act&space=company: two tabs, Pending
 // and Done, by where a thread stands (site/app/standing.js), Pending with a line of counts that shows one open status
 // at a time and a tag on every row, and the five spaces), and a thread
 // (/threads/42-who-owns-what): its living
@@ -161,6 +163,7 @@ import {
   seriesWords,
   stripLine,
   todayIn,
+  ZONE as HIS_ZONE,
 } from './reminders.js';
 import { cardLines, chipWords, dayWords, isDay, leadWords, lengthWords, momentWords, partsOf, peopleChanges, split, stateOf, todayKey, whenLine, whenOf, withLine } from './meetings.js';
 import {
@@ -245,6 +248,7 @@ import {
   waitingActs,
   waitingOn,
 } from './distribution.js';
+import * as EV from './events.js';
 import { FOLDED_KEY, MEETINGS_PATH, MORE_ROOMS, PEOPLE_ROOM, RAIL_WORDS, THREADS_PATH, TODAY_PATH, memberRail, ownerRail, phoneNote, readFolded, toggled } from './rail.js';
 import { addressOf, collectionInvitation, collectionPublicLines, collectionSeatsLine, collectionSeesLines, feedLines, invitation, invitationProblem, isAddress, levelOf, linkShown, listed, noteReply, publicLines, seatsLine, seesLines } from './share.js';
 import { prepare as prepareBotCheck, sendTo } from '../talk-send.js';
@@ -286,6 +290,8 @@ import {
   pushOn,
   pushTest,
   remind,
+  eventsRoom,
+  setEvent as saveEvent,
   move,
   pageAddress,
   people,
@@ -357,7 +363,11 @@ import {
  *   | { view: 'person', number: number } | { view: 'meetings' } | { view: 'asks' } | { view: 'ask', slug: string }
  *   | { view: 'journal' } | { view: 'entry', key: string } | { view: 'storylines' } | { view: 'storyline', slug: string }
  *   | { view: 'shared', shareKey: string } | { view: 'collections' } | { view: 'collection', number: number }
- *   | { view: 'public-collection', key: string, number: number | null } | { view: 'distribution', product: Product }} Route
+ *   | { view: 'public-collection', key: string, number: number | null } | { view: 'distribution', product: Product }
+ *   | { view: 'events' }} Route
+ * @typedef {{ number: number, kind: 'state' | 'who', self: boolean, chosen: number[], named: string[], up: boolean }} EventMenu
+ *   An event's picker while open: which thread, which picker, for who goes who is ticked and who is new by name, and
+ *   whether it opens above its button, which it does when it would run off the bottom and there is room above.
  * @typedef {import('./distribution.js').Product} Product
  * @typedef {import('./threads-store.js').DistributionRoom} DistributionRoom
  * @typedef {import('./threads-store.js').PublicCollection} PublicCollection
@@ -825,8 +835,8 @@ function meetingData(value) {
 }
 
 /**
- * Whether a view is his alone: the Threads room, the people, the asks, the journal, the Collections room and
- * Distribution. A
+ * Whether a view is his alone: the Threads room, the people, the asks, the journal, the Collections room,
+ * Distribution and Events. A
  * collection's own page opens for a person he shared it with, and is "Nothing here" to anyone else.
  * @param {Route} route
  */
@@ -835,6 +845,7 @@ function isHis(route) {
   return (
     view === 'collections' ||
     view === 'distribution' ||
+    view === 'events' ||
     view === 'list' ||
     view === 'people' ||
     view === 'person' ||
@@ -916,6 +927,7 @@ function routeOf(at) {
   if (at.pathname === MEETINGS) return { view: 'meetings' };
   if (at.pathname === ASKS) return { view: 'asks' };
   if (at.pathname === COLLECTIONS_PATH) return { view: 'collections' };
+  if (at.pathname === EV.EVENTS_PATH) return { view: 'events' };
   const room = DISTRIBUTION_ROUTE.exec(at.pathname);
   if (room) return { view: 'distribution', product: room[1] === 'capsjump' ? 'capsjump' : 'stigmer' };
   const open = PUBLIC_COLLECTION_PATH.exec(at.pathname);
@@ -939,6 +951,7 @@ function pathOf(route, threads, people = []) {
   if (route.view === 'asks') return ASKS;
   if (route.view === 'collections') return COLLECTIONS_PATH;
   if (route.view === 'distribution') return distributionPath(route.product);
+  if (route.view === 'events') return EV.EVENTS_PATH;
   if (route.view === 'collection') return `${COLLECTIONS_PATH}/${route.number}`;
   if (route.view === 'public-collection') return `${COLLECTIONS_PATH}/${route.key}${route.number === null ? '' : `/${route.number}`}`;
   if (route.view === 'ask') return `/ask/${route.slug}`;
@@ -1058,6 +1071,40 @@ function avatar(who, name, photo = null) {
   if (photo && who !== 'visitor') return photoMark(photo);
   if (who === 'owner' || who === 'sync') return el('span', { class: 't-av t-av-me', 'aria-hidden': 'true' }, ['S']);
   return el('span', { class: 't-av', 'aria-hidden': 'true' }, [(name.trim().charAt(0) || '?').toUpperCase()]);
+}
+
+/** An event's title in its room: "Event:" and the date the day already says are left off. @param {string | null} title */
+function eventTitle(title) {
+  const words = (title ?? '').replace(/^Event:\s*/i, '').replace(/\s+·\s+[^·]*$/, '').trim();
+  return words === '' ? 'Untitled' : words;
+}
+
+/** An hour on a day's strip: "9 am" first, then "10", "11", "12 pm", "1". @param {number} hour @param {boolean} first */
+function hourWords(hour, first) {
+  const n = hour % 24;
+  const twelve = n % 12 === 0 ? 12 : n % 12;
+  if (n === 12) return '12 pm';
+  return first ? `${twelve} ${n < 12 ? 'am' : 'pm'}` : String(twelve);
+}
+
+/** What came of a past event: its summary's Decided line, which the sync writes after he says Went. @param {string | null} summary */
+function decidedLine(summary) {
+  return (summary ?? '').split('\n').map((line) => line.trim()).find((line) => line.startsWith('Decided:')) ?? '';
+}
+
+/**
+ * One of us going, as a face: their photo, or their initial, ringed when they are down for two at once.
+ * @param {{ name: string | null, photo?: string | null }} goer @param {boolean} double
+ */
+function goerFace(goer, double) {
+  const face = goer.photo ? photoMark(goer.photo) : el('span', { class: 't-av', 'aria-hidden': 'true' }, [(goer.name?.trim().charAt(0) || '?').toUpperCase()]);
+  if (face instanceof HTMLElement && double) face.dataset.double = '';
+  return face;
+}
+
+/** An event as its history line reads it. @param {import('./events.js').Event | null} event */
+function eventSide(event) {
+  return event === null ? null : { state: event.state, self: event.self, goers: event.goers.map((goer) => ({ person: goer.number, name: goer.name })) };
 }
 
 /**
@@ -1198,7 +1245,7 @@ class Threads {
 
     /** @type {Route} */
     this.route = routeOf(location);
-    /** Where a thread was opened from, so Esc and the pager go back there. @type {'today' | 'list' | 'person' | 'meetings' | 'asks' | 'collection' | 'distribution'} */
+    /** Where a thread was opened from, so Esc and the pager go back there. @type {'today' | 'list' | 'person' | 'meetings' | 'asks' | 'collection' | 'distribution' | 'events'} */
     this.from = 'today';
     /** The collection a thread was opened from, which J and K walk. @type {number | null} */
     this.fromCollection = null;
@@ -1328,6 +1375,17 @@ class Threads {
     /** Distribution's room for each product, null until its call answers; whether the call failed. @type {Record<Product, DistributionRoom | null>} */
     this.rooms = { stigmer: null, capsjump: null };
     this.roomsFailed = false;
+    /** The Events room's call: his pick of each event by thread number, the threads in Events with no state yet, and
+     * whether it answered or failed. @type {Map<number, number>} */
+    this.eventRanks = new Map();
+    /** @type {{ number: number, title: string | null }[]} */
+    this.eventsUnset = [];
+    this.eventsLoaded = false;
+    this.eventsFailed = false;
+    /** Whether the room's Past is open. */
+    this.eventsPastOpen = false;
+    /** @type {EventMenu | null} */
+    this.eventMenu = null;
     /** The platforms opened in the room, by product and slug; whether its log shows every act. @type {Set<string>} */
     this.platformsOpen = new Set();
     this.logAll = false;
@@ -1626,6 +1684,7 @@ class Threads {
       void this.loadJournal();
       void this.loadNow();
       void this.loadDistribution();
+      void this.loadEvents();
       void this.refreshCards();
     }
     this.loaded = true;
@@ -1809,7 +1868,7 @@ class Threads {
     this.app.hidden = true;
     this.lost.hidden = false;
     const here = location.pathname;
-    const room = here === ME || here === MEETINGS || here === ASKS || isPeopleAddress(here) || isJournalAddress(here);
+    const room = here === ME || here === MEETINGS || here === ASKS || here === EV.EVENTS_PATH || isPeopleAddress(here) || isJournalAddress(here);
     const index = here === THREADS;
     this.signInLink.href = signInAddress(room || index || isThreadAddress(here) ? here : ME);
     if (room) {
@@ -1879,6 +1938,7 @@ class Threads {
     if (route.view === 'shared') route = await this.resolveShared(route);
     if (this.member && isHis(route)) route = { view: 'today' };
     this.closeOverlay();
+    this.eventMenu = null;
     this.pageFull = false;
     this.editing = null;
     this.reply = null;
@@ -1895,6 +1955,7 @@ class Threads {
       if (this.route.view !== 'distribution' || this.route.product !== route.product) this.logAll = false;
     }
     if (route.view === 'meetings') this.from = 'meetings';
+    if (route.view === 'events') this.from = 'events';
     if (route.view === 'asks') this.from = 'asks';
     if (route.view === 'collection') {
       // A thread opened from here, by its row or by ⌘K, walks this collection.
@@ -1948,6 +2009,7 @@ class Threads {
     if (route.view === 'people') void this.loadPeople();
     if (route.view === 'asks') void this.loadAsks();
     if (route.view === 'distribution') void this.loadDistribution();
+    if (route.view === 'events') void this.loadEvents();
     if (route.view === 'collections') void this.loadRoom();
     if (route.view === 'collection') {
       void this.loadCollection(route.number);
@@ -2106,6 +2168,7 @@ class Threads {
     else if (this.from === 'collection' && this.fromCollection !== null) void this.go({ view: 'collection', number: this.fromCollection });
     else if (this.from === 'person' && this.fromPerson !== null) void this.go({ view: 'person', number: this.fromPerson });
     else if (this.from === 'meetings') void this.go({ view: 'meetings' });
+    else if (this.from === 'events') void this.go({ view: 'events' });
     else if (this.from === 'asks') void this.go({ view: 'asks' });
     else if (this.from === 'distribution') void this.go({ view: 'distribution', product: this.roomProduct });
     else void this.go(this.from === 'today' ? { view: 'today' } : { view: 'list', tab: this.tab, only: this.only, space: this.space });
@@ -2129,13 +2192,14 @@ class Threads {
   }
 
   /**
-   * New notes, newest first, but for one already waiting on him, and for one person's answers to an ask: those are told
-   * in Waiting on you while they are new, and once read (Mark read) they are read.
+   * New notes, newest first, but for one already waiting on him, for one person's answers to an ask (those are told
+   * in Waiting on you while they are new, and once read, Mark read, they are read), and for an event, which Today's one
+   * Events row and the Events room tell.
    */
   fresh() {
     const today = todayIn(Date.now());
     return [...this.threads.values()]
-      .filter((thread) => thread.status === 'received' && !thread.waiting && answeredAsk(thread) === null && !isDue(thread.reminder ?? null, thread.status, today))
+      .filter((thread) => thread.status === 'received' && !thread.waiting && !thread.event && answeredAsk(thread) === null && !isDue(thread.reminder ?? null, thread.status, today))
       .sort((a, b) => b.activityAt.localeCompare(a.activityAt));
   }
 
@@ -2150,13 +2214,13 @@ class Threads {
 
   /**
    * Open threads sorted into a tab that sat a week untouched, the longest first, but for one waiting on him, one with
-   * a reminder and one whose summary waits on a condition: he set the day or the condition it comes back on, so it
-   * isn't sitting forgotten.
+   * a reminder, one whose summary waits on a condition (he set the day or the condition it comes back on, so it
+   * isn't sitting forgotten) and an event, which the Events room keeps in view.
    */
   sat() {
     const cutoff = Date.now() - WEEK_MS;
     return [...this.threads.values()]
-      .filter((thread) => (thread.status === 'act' || thread.status === 'discuss') && !thread.waiting && !thread.reminder && waitingOn(thread.summary) === '' && new Date(thread.activityAt).getTime() <= cutoff)
+      .filter((thread) => (thread.status === 'act' || thread.status === 'discuss') && !thread.waiting && !thread.reminder && !thread.event && waitingOn(thread.summary) === '' && new Date(thread.activityAt).getTime() <= cutoff)
       .sort((a, b) => a.activityAt.localeCompare(b.activityAt));
   }
 
@@ -2166,18 +2230,18 @@ class Threads {
   }
 
   /**
-   * The meetings the reader is in, coming soonest first and past newest first: his own every one, an invited
-   * person's those that mark them as in the room.
+   * The meetings the reader is in, coming soonest first and past newest first: his own every one but his events, an
+   * invited person's those that mark them as in the room.
    */
   meetings() {
-    // A dropped thread's meeting isn't happening, so it is in no list of meetings.
+    // A dropped thread's meeting isn't happening, so it is in no list of meetings; an event is the Events room's.
     const theirs = [...this.threads.values()].filter(
-      (thread) => thread.meeting && thread.status !== 'dropped' && (!this.member || thread.meeting.attendees.some((one) => one.you === true)),
+      (thread) => thread.meeting && thread.status !== 'dropped' && !thread.event && (!this.member || thread.meeting.attendees.some((one) => one.you === true)),
     );
     return split(theirs, (thread) => thread.meeting ?? null, Date.now(), ZONE);
   }
 
-  /** The threads J and K walk: an invited person's own, Today's, the meetings', or the list's. */
+  /** The threads J and K walk: an invited person's own, Today's, the meetings', the events', or the list's. */
   walk() {
     if (this.from === 'collection') return this.walking !== null && this.walking.number === this.fromCollection ? this.walking.threads : [];
     if (this.from === 'asks' && !this.member) return this.asks.map((ask) => ask.number);
@@ -2185,6 +2249,7 @@ class Threads {
       const { coming, past } = this.meetings();
       return [...coming, ...past].map((thread) => thread.number);
     }
+    if (this.from === 'events' && !this.member) return this.eventOrder();
     if (this.member) return this.mine().map((thread) => thread.number);
     if (this.from === 'person' && this.person) return this.person.threads.map((thread) => thread.number);
     if (this.from !== 'today') return this.inTab(this.tab, this.only).map((thread) => thread.number);
@@ -2203,7 +2268,7 @@ class Threads {
   /** The thread a key acts on: the open one, or the selected row. */
   target() {
     if (this.route.view === 'thread') return this.shown?.thread ?? null;
-    if (this.inJournal() || this.route.view === 'collections' || this.route.view === 'collection' || this.route.view === 'distribution') return null;
+    if (this.inJournal() || this.route.view === 'collections' || this.route.view === 'collection' || this.route.view === 'distribution' || this.route.view === 'events') return null;
     if (this.route.view === 'people' || this.route.view === 'person' || this.route.view === 'meetings' || this.route.view === 'asks') return this.route.view === 'meetings' && this.sel !== null ? (this.threads.get(this.sel) ?? null) : null;
     // A folded row is several people's answers, so the moves have nothing to act on; Enter opens the ask.
     if (this.route.view === 'today' && this.sel !== null && this.folded().some((entry) => entry.kind === 'fold' && entry.number === this.sel)) return null;
@@ -2224,6 +2289,7 @@ class Threads {
       return;
     }
     if (this.route.view === 'meetings') this.from = 'meetings';
+    if (this.route.view === 'events') this.from = 'events';
     const list = this.walk();
     if (list.length === 0) return;
     if (this.route.view === 'thread') {
@@ -2285,6 +2351,10 @@ class Threads {
       const shown = this.collection?.collection;
       document.title = shown ? `${shown.name} · Collections` : 'Collections · whysosuresh.com';
       if (shown && shown.number === this.route.number && location.pathname !== collectionPath(shown)) history.replaceState(history.state, '', collectionPath(shown));
+    } else if (this.route.view === 'events') {
+      this.ensureSel();
+      this.main.replaceChildren(this.eventsView());
+      document.title = 'Events · whysosuresh.com';
     } else if (this.route.view === 'distribution') {
       this.main.replaceChildren(this.distributionView());
       document.title = `${PRODUCT_NAMES[this.route.product]} · Distribution`;
@@ -2327,7 +2397,7 @@ class Threads {
     }
     // So does a kept thread's row, which ⌥↑ and ⌥↓ move while it has the focus, whichever redraw took it away.
     if (this.keptFocus !== null && this.route.view === 'collection' && (document.activeElement === null || document.activeElement === document.body)) this.focusKept(this.keptFocus);
-    const selected = this.main.querySelector('.t-row[aria-selected="true"]');
+    const selected = this.main.querySelector('.t-row[aria-selected="true"], .ev-row[aria-selected="true"]');
     if (selected && this.route.view !== 'thread') selected.scrollIntoView({ block: 'nearest' });
   }
 
@@ -2374,12 +2444,15 @@ class Threads {
     const spaces = {};
     for (const thread of this.threads.values()) if (isOpen(thread) && thread.space !== null) spaces[thread.space] = (spaces[thread.space] ?? 0) + 1;
     const waitingRooms = this.distributionWaiting();
+    const needs = EV.needs(this.eventLayout());
+    const eventNeeds = needs.apply + needs.answer;
     return {
       here: this.railHere(),
       tab: this.tab,
       only: this.only,
-      today: this.folded().length + this.due().length + this.fresh().length + this.sat().length + waitingRooms.length,
+      today: this.folded().length + this.due().length + this.fresh().length + this.sat().length + waitingRooms.length + this.eventsRows().length,
       waiting: waitingRooms.reduce((sum, room) => sum + room.acts.length, 0),
+      events: eventNeeds,
       meetings: this.meetings().coming.length,
       asks: this.asks.filter((ask) => ask.state !== 'closed').length,
       people: folded(this.people).live.length,
@@ -2706,12 +2779,18 @@ class Threads {
     ]);
   }
 
+  /** What Today's next-meeting card takes: his meetings coming, and the events he goes to himself, soonest first. */
+  cardMeetings() {
+    const going = this.member ? [] : [...this.threads.values()].filter((thread) => thread.meeting && thread.status !== 'dropped' && EV.goingMyself(thread));
+    return split([...this.meetings().coming, ...going], (thread) => thread.meeting ?? null, Date.now(), ZONE).coming;
+  }
+
   /**
    * The next meeting as a card, which opens its thread; none when nothing is coming.
    * @param {string} label
    */
   nextMeetingCard(label) {
-    const next = this.meetings().coming[0];
+    const next = this.cardMeetings()[0];
     const meeting = next?.meeting;
     if (!next || !meeting) return [];
     const { head, rest } = cardLines(meeting, titleOf(next), Date.now(), LOCALE, ZONE);
@@ -2880,6 +2959,499 @@ class Threads {
       section('Coming up', coming, 'soonest first', this.member ? 'No meeting with Suresh yet.' : 'Nothing booked. Press B on a thread to make it a meeting.'),
       ...(past.length > 0 ? [section('Past', past, 'newest first', '')] : []),
     ]);
+  }
+
+  /**
+   * Every thread that is an event, as site/app/events.js reads one: its meeting's when, length and where, its event,
+   * and his pick from the room's call (none until it answers, or for an event outside his Events collection).
+   * @returns {import('./events.js').EventThread[]}
+   */
+  eventThreads() {
+    return [...this.threads.values()].flatMap((thread) => {
+      const event = thread.event ?? null;
+      if (event === null) return [];
+      const meeting = thread.meeting ? { when: thread.meeting.when, minutes: thread.meeting.minutes, where: thread.meeting.where } : null;
+      return [{ number: thread.number, title: thread.title, status: thread.status, summary: thread.summary, meeting, event, rank: this.eventRanks.get(thread.number) ?? null }];
+    });
+  }
+
+  /** The room's layout now, in his zone. */
+  eventLayout() {
+    return EV.layout(this.eventThreads(), Date.now());
+  }
+
+  /** The past events nobody answered, on a thread still open: "Did anyone go?". @param {import('./events.js').Layout} room */
+  unansweredEvents(room) {
+    return room.unanswered.filter((thread) => thread.status !== 'done' && thread.status !== 'dropped');
+  }
+
+  /** The threads J and K walk in the room, in its order: the days, No date yet, Did anyone go?, then Past while it is open. */
+  eventOrder() {
+    const room = this.eventLayout();
+    const unanswered = this.unansweredEvents(room);
+    const past = this.eventsPastOpen ? room.past.filter((thread) => !unanswered.includes(thread)) : [];
+    return [...room.days.flatMap((day) => day.events), ...room.undated, ...unanswered, ...past].map((thread) => thread.number);
+  }
+
+  /** The threads filed in Events with no state yet, as the room's call named them and the list still has them. */
+  unsetEvents() {
+    return this.eventsUnset.filter((one) => {
+      const thread = this.threads.get(one.number);
+      return thread !== undefined && !thread.event && thread.status !== 'done' && thread.status !== 'dropped';
+    });
+  }
+
+  /**
+   * The room's call again: his pick of each event and the threads in Events with no state yet. The events themselves
+   * are on the threads, so the room draws from the list at once and the call only adds the picks.
+   */
+  async loadEvents() {
+    try {
+      const room = await eventsRoom();
+      this.eventRanks = new Map(room.events.flatMap((one) => (one.rank === null ? [] : [[one.number, one.rank]])));
+      this.eventsUnset = room.unset;
+      this.eventsFailed = false;
+    } catch (error) {
+      this.eventsFailed = true;
+      if (error instanceof SignedOut) this.fail(error, "Events didn't load.");
+    }
+    this.eventsLoaded = true;
+    if (!this.loaded) return;
+    if (this.route.view === 'events') {
+      this.keepScroll = true;
+      this.render();
+    }
+  }
+
+  /**
+   * The Events room: the line that says what is coming and what needs him, then each day coming with a strip of its
+   * hours (events that overlap stack, a clash is a shaded band) and a row per event, its state and who goes each a
+   * picker; then the threads in Events with no state, No date yet, Did anyone go? and Past, folded.
+   */
+  eventsView() {
+    const now = Date.now();
+    const room = this.eventLayout();
+    const unanswered = this.unansweredEvents(room);
+    const answered = room.past.filter((thread) => !unanswered.includes(thread));
+    const unset = this.unsetEvents();
+    /** @param {string} state @param {string} words */
+    const swatch = (state, words) => el('span', {}, [el('i', { class: 'ev-swatch', 'data-state': state }), words]);
+    /** @param {string} title @param {number} n @param {string} hint @param {Node[]} body */
+    const section = (title, n, hint, body) =>
+      el('section', { class: 't-section' }, [
+        el('div', { class: 't-section-head' }, [el('h2', {}, [title]), el('span', { class: 't-n' }, [String(n)]), el('span', { class: 't-hint' }, [hint])]),
+        ...body,
+      ]);
+    /** @type {Node[]} */
+    const parts = [
+      el('div', { class: 't-head' }, [
+        el('div', {}, [el('h1', {}, ['Events']), el('p', {}, [EV.glance(room, now, LOCALE)])]),
+        el('div', { class: 'ev-legend', 'aria-label': "What a bar's look says" }, [swatch('going', 'Going'), swatch('applied', 'Applied'), swatch('waitlist', 'Waitlist'), swatch('found', 'Not applied')]),
+      ]),
+    ];
+    if (this.eventsFailed) parts.push(el('p', { class: 't-note' }, ["Your picks didn't load. Reload to try again."]));
+    if (unset.length > 0) {
+      parts.push(
+        section('In Events, not an event yet', unset.length, 'filed but never given a state', [
+          el(
+            'div',
+            { class: 't-list ev-unset' },
+            unset.map((one) => {
+              const thread = this.threads.get(one.number);
+              return el('div', { class: 't-row', 'data-thread': String(one.number) }, [
+                el('span', { class: 't-num' }, [`#${one.number}`]),
+                el('span', { class: 't-row-main' }, [
+                  el('a', { class: 't-row-title t-row-link', href: thread ? threadPath(thread) : `/threads/${one.number}`, 'data-thread': String(one.number) }, [eventTitle(thread?.title ?? one.title)]),
+                  el('span', { class: 't-row-sub' }, ['Not on any day until it has a state']),
+                ]),
+                el('span', { class: 't-row-meta' }, [this.eventPop(one.number, 'state', el('button', { type: 'button', class: 't-btn', 'data-act': 'event-state', 'data-n': String(one.number), 'aria-haspopup': 'menu', 'aria-expanded': String(this.menuOpen(one.number, 'state')) }, ['Make it an event']))]),
+              ]);
+            }),
+          ),
+        ]),
+      );
+    }
+    for (const day of room.days) parts.push(this.eventDay(day, now));
+    if (room.days.length === 0) parts.push(el('div', { class: 't-list' }, [el('div', { class: 't-empty' }, ['Nothing coming up. The sync adds events as it finds them.'])]));
+    if (room.undated.length > 0) parts.push(section('No date yet', room.undated.length, 'by your pick', [el('div', { class: 'ev-card' }, room.undated.map((thread) => this.eventRow(thread, {})))]));
+    if (unanswered.length > 0) parts.push(section('Did anyone go?', unanswered.length, 'past, and nobody said', [el('div', { class: 'ev-card' }, unanswered.map((thread) => this.eventRow(thread, { past: true, answer: true })))]));
+    if (answered.length > 0) {
+      const open = this.eventsPastOpen;
+      parts.push(
+        section('Past', answered.length, `last ${EV.PAST_DAYS} days, newest first`, [
+          el('div', { class: 'ev-card' }, [
+            el('button', { type: 'button', class: 't-fold ev-fold', 'data-act': 'events-past', 'aria-expanded': String(open) }, [`${open ? 'Hide' : 'Show'} ${answered.length} past event${answered.length === 1 ? '' : 's'}`, icon('chev')]),
+            ...(open ? [el('div', { class: 'ev-fold-list' }, answered.map((thread) => this.eventRow(thread, { past: true })))] : []),
+          ]),
+        ]),
+      );
+    }
+    return el('div', { class: 't-wrap ev-room' }, parts);
+  }
+
+  /**
+   * A day coming: its header, its strip of hours, who is down for two at once, then its rows, each clash's rows
+   * bracketed under a line that says so.
+   * @param {import('./events.js').Day} day @param {number} now
+   */
+  eventDay(day, now) {
+    const groups = EV.clashes(day);
+    const doubles = EV.doubleBooked(day);
+    /** @type {Map<number, number>} */
+    const groupOf = new Map();
+    groups.forEach((group, index) => group.forEach((number) => groupOf.set(number, index)));
+    /** @type {Map<number, Set<string>>} */
+    const doubled = new Map();
+    for (const booking of doubles) {
+      const who = 'self' in booking.who ? 'self' : `p${booking.who.number}`;
+      for (const number of booking.events) doubled.set(number, (doubled.get(number) ?? new Set()).add(who));
+    }
+    /** @type {Node[]} */
+    const rows = [];
+    /** @type {Set<number>} */
+    const opened = new Set();
+    day.events.forEach((thread, index) => {
+      const group = groupOf.get(thread.number);
+      if (group !== undefined && !opened.has(group)) {
+        opened.add(group);
+        const n = groups[group]?.length ?? 0;
+        rows.push(el('div', { class: 'ev-clash-head' }, ['Clash ', el('span', {}, [`· these ${n} overlap; one of you can be at only one`])]));
+      }
+      const next = day.events[index + 1];
+      const end = group !== undefined && (next === undefined || groupOf.get(next.number) !== group);
+      rows.push(this.eventRow(thread, { clash: group, clashEnd: end, doubled: doubled.get(thread.number) ?? new Set() }));
+    });
+    const [date = '', rest] = EV.dayHead(day.key, now, LOCALE).split(' · ');
+    const hint = [groups.length > 0 ? `${groups.length} clash${groups.length === 1 ? '' : 'es'}` : '', doubles.length > 0 ? `${doubles.length} double-booked` : ''].filter((part) => part !== '').join(' · ');
+    return el('section', { class: 't-section ev-day', 'data-day': day.key }, [
+      el('div', { class: 't-section-head' }, [
+        el('h2', {}, [date, ...(rest === undefined ? [] : [el('span', { class: 'ev-in' }, [` · ${rest}`])])]),
+        el('span', { class: 't-n' }, [String(day.events.length)]),
+        el('span', { class: 't-hint' }, [hint]),
+      ]),
+      el('div', { class: 'ev-card' }, [
+        this.eventStripOf(day, groups),
+        ...doubles.map((booking) => el('p', { class: 'ev-double' }, [el('span', { class: 'ev-bang', 'aria-hidden': 'true' }, ['!']), EV.doubleWords(booking)])),
+        ...rows,
+      ]),
+    ]);
+  }
+
+  /**
+   * A day's strip of hours: an hour's tick and its label, a shaded band behind each clash, and a bar per event in its
+   * lane, filled for Going, outlined for Applied, hatched for Waitlist, dashed for Not applied, faint once over; a bar
+   * fades out when its length isn't known, and one with no time spans the strip dotted.
+   * @param {import('./events.js').Day} day @param {number[][]} groups
+   */
+  eventStripOf(day, groups) {
+    const strip = EV.strip(day);
+    const span = strip.to - strip.from;
+    /** @param {number} minutes */
+    const at = (minutes) => ((minutes - strip.from) / span) * 100;
+    /** @param {HTMLElement} node @param {Record<string, string>} style */
+    const placed = (node, style) => {
+      for (const [key, value] of Object.entries(style)) node.style.setProperty(key, value);
+      return node;
+    };
+    /** @type {Node[]} */
+    const labels = [];
+    /** @type {Node[]} */
+    const ticks = [];
+    for (let minutes = strip.from; minutes <= strip.to; minutes += 60) {
+      ticks.push(placed(el('span', { class: 'ev-tick' }), { left: `${at(minutes)}%` }));
+      if (minutes < strip.to) labels.push(placed(el('span', {}, [hourWords(minutes / 60, minutes === strip.from)]), { left: `${at(minutes)}%` }));
+    }
+    const byNumber = new Map(strip.bars.map((bar) => [bar.number, bar]));
+    const bands = groups.map((group) => {
+      const bars = group.flatMap((number) => {
+        const bar = byNumber.get(number);
+        return bar === undefined ? [] : [bar];
+      });
+      const from = Math.min(...bars.map((bar) => bar.from));
+      const to = Math.max(...bars.map((bar) => bar.to));
+      return placed(el('span', { class: 'ev-band' }, [el('span', { class: 'ev-band-lbl' }, [`Clash · ${group.length}`])]), { left: `calc(${at(from)}% - 3px)`, width: `calc(${at(to) - at(from)}% + 6px)` });
+    });
+    const bars = strip.bars.map((bar) => {
+      const thread = this.threads.get(bar.number);
+      const title = eventTitle(thread?.title ?? null);
+      const label = bar.timed ? title : `${title} · time not set`;
+      return placed(
+        el('button', { type: 'button', class: 'ev-bar', 'data-act': 'event-bar', 'data-n': String(bar.number), 'data-state': bar.state, 'data-timed': String(bar.timed), 'data-len': bar.lengthKnown || !bar.timed ? 'known' : 'unknown', tabindex: '-1', title: `${label} · ${EV.STATE_WORDS[bar.state]}` }, [label]),
+        { left: `${at(bar.from)}%`, width: `calc(${at(bar.to) - at(bar.from)}% - 2px)`, top: `${bar.lane * 27 + 2}px` },
+      );
+    });
+    return el('div', { class: 'ev-strip', 'data-bands': String(groups.length > 0), 'aria-hidden': 'true' }, [
+      el('div', { class: 'ev-axis' }, labels),
+      placed(el('div', { class: 'ev-lanes' }, [...ticks, ...bands, ...bars]), { height: `${strip.lanes * 27 + 2}px` }),
+    ]);
+  }
+
+  /**
+   * An event's row: its time (its day once past), its title opening the thread, its length, where and his pick, what
+   * came of it once past, then its state and who goes, each a picker, and its number. A row with buttons in it can't
+   * be a link, so its title is the link and a click anywhere else on it opens the thread too.
+   * @param {import('./events.js').EventThread} thread
+   * @param {{ past?: boolean, answer?: boolean, clash?: number | undefined, clashEnd?: boolean, doubled?: Set<string> }} how
+   */
+  eventRow(thread, how) {
+    const meeting = thread.meeting;
+    const event = /** @type {import('./events.js').Event} */ (thread.event);
+    const time = how.past && meeting ? EV.dayWords(partsOf(meeting.when, HIS_ZONE).day, Date.now(), LOCALE) : meeting ? EV.timeWords(meeting, LOCALE) : 'No date';
+    const timeSmall = how.past && meeting && !isDay(meeting.when) ? EV.timeWords(meeting, LOCALE) : '';
+    const pick = EV.rankWords(thread.rank);
+    const decided = how.past ? decidedLine(thread.summary ?? null) : '';
+    const shown = this.threads.get(thread.number);
+    const number = String(thread.number);
+    const state = how.answer
+      ? el('span', { class: 'ev-answer' }, [
+          'Did anyone go? ',
+          el('button', { type: 'button', class: 't-btn', 'data-act': 'event-answer', 'data-state': 'went', 'data-n': number }, ['Went']),
+          el('button', { type: 'button', class: 't-btn', 'data-act': 'event-answer', 'data-state': 'skipped', 'data-n': number }, ['Skipped']),
+        ])
+      : this.eventPop(thread.number, 'state', el('button', { type: 'button', class: 'ev-state', 'data-act': 'event-state', 'data-n': number, 'data-state': event.state, 'aria-haspopup': 'menu', 'aria-expanded': String(this.menuOpen(thread.number, 'state')), title: EV.STATE_NOTES[event.state] }, [EV.STATE_WORDS[event.state]]));
+    return el('div', { class: 'ev-row', 'data-thread': number, ...(how.clash === undefined ? {} : { 'data-clash': String(how.clash) }), ...(how.clashEnd ? { 'data-clash-end': '' } : {}), 'aria-selected': String(this.sel === thread.number) }, [
+      el('span', { class: 'ev-time' }, [time, ...(timeSmall === '' ? [] : [el('small', {}, [timeSmall])])]),
+      el('span', { class: 'ev-main' }, [
+        el('a', { class: 'ev-title t-row-link', href: shown ? threadPath(shown) : `/threads/${number}`, 'data-thread': number }, [eventTitle(thread.title)]),
+        el('span', { class: 'ev-sub' }, [meeting ? EV.detailWords(meeting) : 'date not known yet', ...(pick === '' ? [] : [' · ', el('b', {}, [pick])])]),
+        ...(decided === '' ? [] : [el('span', { class: 'ev-decided' }, [decided])]),
+      ]),
+      el('span', { class: 'ev-acts' }, [state, this.whoButton(thread.number, event, how.doubled ?? new Set()), el('span', { class: 't-num' }, [`#${number}`])]),
+    ]);
+  }
+
+  /**
+   * Who goes, as a picker's button: faces (his photo, then each person's, a ring on one down for two at once) and
+   * their names, or "Nobody yet".
+   * @param {number} number @param {import('./events.js').Event} event @param {Set<string>} doubled
+   */
+  whoButton(number, event, doubled) {
+    const none = !event.self && event.goers.length === 0;
+    /** @type {Node[]} */
+    const faces = [];
+    if (event.self) faces.push(this.myFace(doubled.has('self')));
+    for (const goer of event.goers) faces.push(goerFace(goer, doubled.has(`p${goer.number}`)));
+    return this.eventPop(
+      number,
+      'who',
+      el('button', { type: 'button', class: 'ev-who', 'data-act': 'event-who', 'data-n': String(number), 'data-none': String(none), 'aria-haspopup': 'dialog', 'aria-expanded': String(this.menuOpen(number, 'who')), title: 'Who goes' }, [
+        ...(none ? [] : [el('span', { class: 'ev-faces' }, faces.slice(0, 4))]),
+        el('span', {}, [EV.goersWords(event)]),
+      ]),
+    );
+  }
+
+  /** His own face, from his photo, or his initial, ringed when he is down for two at once. @param {boolean} double */
+  myFace(double) {
+    const face = avatar('owner', '', this.ownerPhoto);
+    if (face instanceof HTMLElement && double) face.dataset.double = '';
+    return face;
+  }
+
+  /** Whether a thread's picker of this kind is open. @param {number} number @param {'state' | 'who'} kind */
+  menuOpen(number, kind) {
+    return this.eventMenu !== null && this.eventMenu.number === number && this.eventMenu.kind === kind;
+  }
+
+  /**
+   * A picker's button with its menu under it while open (on a phone, a sheet over a scrim).
+   * @param {number} number @param {'state' | 'who'} kind @param {HTMLElement} button
+   */
+  eventPop(number, kind, button) {
+    const open = this.menuOpen(number, kind);
+    return el('span', { class: 'ev-pop' }, [button, ...(open ? [el('span', { class: 'ev-scrim', 'data-act': 'event-close' }), kind === 'state' ? this.stateMenu(number) : this.whoMenu(number)] : [])]);
+  }
+
+  /** The state picker: the six states with what each means, 1 to 6, and Not an event. @param {number} number */
+  stateMenu(number) {
+    const now = this.threads.get(number)?.event?.state ?? null;
+    return el('div', { class: 'ev-menu', role: 'menu', 'aria-label': `Where #${number} stands`, ...(this.eventMenu?.up ? { 'data-up': 'true' } : {}) }, [
+      el('div', { class: 'ev-menu-head' }, [`Where #${number} stands`]),
+      ...EV.STATES.map((state, index) =>
+        el('button', { type: 'button', class: 't-menu-row', role: 'menuitemradio', 'aria-checked': String(state === now), 'data-act': 'event-set', 'data-state': state }, [
+          el('span', { class: 'ev-dot', 'data-state': state }),
+          el('span', { class: 'ev-menu-words' }, [el('b', {}, [EV.STATE_WORDS[state]]), el('small', {}, [EV.STATE_NOTES[state]])]),
+          kbd(String(index + 1)),
+        ]),
+      ),
+      ...(now === null ? [] : [el('button', { type: 'button', class: 't-menu-row ev-menu-off', role: 'menuitem', 'data-act': 'event-set', 'data-state': '' }, ['Not an event'])]),
+    ]);
+  }
+
+  /** The who-goes picker: him, everyone he deals with, and someone new by a name; Done sets them. @param {number} number */
+  whoMenu(number) {
+    const menu = this.eventMenu;
+    if (menu === null) return el('div');
+    const chosen = new Set(menu.chosen);
+    const known = this.people.map((one) => ({ number: one.number, name: nameOf(one), photo: one.photo ?? null }));
+    // Who goes now comes first, so a long People list never hides them.
+    known.sort((a, b) => Number(chosen.has(b.number)) - Number(chosen.has(a.number)));
+    /** @param {Node} face @param {(Node | string)[]} words @param {Record<string, string>} attrs */
+    const choice = (face, words, attrs) => el('label', { class: 't-menu-row' }, [el('input', { type: 'checkbox', ...attrs }), face, el('span', { class: 'ev-menu-words' }, words)]);
+    return el('div', { class: 'ev-menu ev-menu-who', role: 'dialog', 'aria-label': `Who goes to #${number}`, ...(menu.up ? { 'data-up': 'true' } : {}) }, [
+      el('div', { class: 'ev-menu-head' }, [`Who goes to #${number}`]),
+      choice(this.myFace(false), [el('b', {}, ['You'])], { 'data-event-self': '', ...(menu.self ? { checked: '' } : {}) }),
+      el('div', { class: 'ev-people' }, [
+        ...known.map((one) => choice(goerFace(one, false), [one.name], { 'data-event-person': String(one.number), ...(chosen.has(one.number) ? { checked: '' } : {}) })),
+        ...menu.named.map((name, index) => choice(goerFace({ name }, false), [el('b', {}, [name]), el('small', {}, ['someone new'])], { 'data-event-named': String(index), checked: '' })),
+      ]),
+      el('form', { class: 'ev-new', 'data-submit': 'event-new' }, [
+        el('input', { class: 't-field', id: 'event-new', maxlength: '80', placeholder: 'Someone new', 'aria-label': 'Someone new', autocomplete: 'off' }),
+        el('button', { type: 'submit', class: 't-btn' }, ['Add']),
+      ]),
+      el('p', { class: 'ev-menu-note' }, ['Going opens nothing to them: no thread is shared.']),
+      el('div', { class: 'ev-menu-foot' }, [
+        el('button', { type: 'button', class: 't-btn t-btn-quiet', 'data-act': 'event-close' }, ['Cancel']),
+        el('button', { type: 'button', class: 't-btn t-btn-primary', 'data-act': 'event-who-done' }, ['Done']),
+      ]),
+    ]);
+  }
+
+  /** Opens a thread's picker, or closes it when it is the one open. @param {number} number @param {'state' | 'who'} kind */
+  toggleEventMenu(number, kind) {
+    if (this.menuOpen(number, kind)) this.eventMenu = null;
+    else {
+      const event = this.threads.get(number)?.event ?? null;
+      this.eventMenu = { number, kind, self: event?.self ?? false, chosen: (event?.goers ?? []).flatMap((goer) => (typeof goer.number === 'number' ? [goer.number] : [])), named: [], up: false };
+    }
+    this.keepScroll = true;
+    this.render();
+    const menu = this.main.querySelector('.ev-menu');
+    if (!(menu instanceof HTMLElement) || this.eventMenu === null) return;
+    const room = this.main.getBoundingClientRect();
+    const box = menu.getBoundingClientRect();
+    const button = menu.parentElement?.getBoundingClientRect();
+    if (button && box.bottom > room.bottom && button.top - room.top > box.height + 12 && getComputedStyle(menu).position === 'absolute') {
+      this.eventMenu.up = true;
+      menu.dataset.up = 'true';
+    }
+    const first = menu.querySelector(kind === 'state' ? '[aria-checked="true"], .t-menu-row' : 'input');
+    if (first instanceof HTMLElement) first.focus({ preventScroll: true });
+  }
+
+  /** What the who-goes picker shows ticked, read into the open picker, so a redraw keeps it. */
+  readWho() {
+    const menu = this.eventMenu;
+    const box = this.main.querySelector('.ev-menu-who');
+    if (menu === null || box === null) return;
+    const self = box.querySelector('[data-event-self]');
+    menu.self = self instanceof HTMLInputElement && self.checked;
+    menu.chosen = [...box.querySelectorAll('[data-event-person]')].flatMap((input) => (input instanceof HTMLInputElement && input.checked ? [Number(input.dataset.eventPerson)] : []));
+    menu.named = menu.named.filter((_, index) => {
+      const input = box.querySelector(`[data-event-named="${index}"]`);
+      return input instanceof HTMLInputElement && input.checked;
+    });
+  }
+
+  /** Someone new typed into the who-goes picker: ticked, made a person only when Done keeps it. */
+  addNamedGoer() {
+    const box = this.main.querySelector('#event-new');
+    const menu = this.eventMenu;
+    if (!(box instanceof HTMLInputElement) || menu === null) return;
+    const name = box.value.trim();
+    if (name === '') return;
+    this.readWho();
+    menu.named.push(name.slice(0, 80));
+    this.keepScroll = true;
+    this.render();
+    focusIn(this.main, '#event-new');
+  }
+
+  /** Done on the who-goes picker: the event keeps its state, with who is ticked. */
+  saveWho() {
+    const menu = this.eventMenu;
+    const event = menu === null ? null : (this.threads.get(menu.number)?.event ?? null);
+    if (menu === null || event === null) return;
+    this.readWho();
+    void this.changeEvent(menu.number, { state: event.state, self: menu.self, goers: [...menu.chosen, ...menu.named.map((name) => ({ name }))] });
+  }
+
+  /** A state picked: an event keeps who goes; a thread that wasn't one becomes one with nobody yet. @param {number} number @param {string} state */
+  pickState(number, state) {
+    const event = this.threads.get(number)?.event ?? null;
+    if (state === '') {
+      void this.changeEvent(number, null);
+      return;
+    }
+    if (!EV.isState(state)) return;
+    const goers = (event?.goers ?? []).flatMap((goer) => (typeof goer.number === 'number' ? [goer.number] : []));
+    void this.changeEvent(number, { state, self: event?.self ?? false, goers });
+  }
+
+  /**
+   * Sets a thread's event whole, or clears it, with Undo; the thread's status never moves. The room's picks are read
+   * again when a thread starts or stops being an event, since the threads in Events with no state change with it.
+   * @param {number} number
+   * @param {{ state: import('./events.js').State, self: boolean, goers: (number | { name: string })[] } | null} next
+   * @param {boolean} [undoable]
+   */
+  async changeEvent(number, next, undoable = true) {
+    const was = this.threads.get(number)?.event ?? null;
+    this.eventMenu = null;
+    /** @type {Thread} */
+    let saved;
+    try {
+      saved = await saveEvent(number, next);
+    } catch (error) {
+      await this.refreshShown(number);
+      this.fail(error, 'The event wasn’t changed.');
+      return;
+    }
+    this.remember(saved, { acted: true });
+    this.clearProblem();
+    await this.refreshShown(number);
+    if (was === null || next === null) void this.loadEvents();
+    if (!undoable) return;
+    const words = EV.eventEventWords('event-set', { from: eventSide(was), to: eventSide(saved.event ?? null) }) ?? 'set the event';
+    const back = was === null ? null : { state: was.state, self: was.self, goers: was.goers.flatMap((goer) => (typeof goer.number === 'number' ? [goer.number] : [])) };
+    this.say(`#${number}: ${words}`, () => this.changeEvent(number, back, false));
+  }
+
+  /**
+   * A thread's event as a strip under its meeting: where it stands and who goes, his pick, what it clashes with and
+   * who is down for two at once, with Change and Who goes. His alone: an invited person's thread never carries one.
+   * @param {Thread} thread
+   */
+  eventStrip(thread) {
+    const event = thread.event ?? null;
+    if (this.member || event === null) return [];
+    const room = this.eventLayout();
+    const day = room.days.find((one) => one.events.some((shown) => shown.number === thread.number));
+    const pick = EV.rankWords(this.eventRanks.get(thread.number) ?? null);
+    const lines = [pick === '' ? '' : `${pick} in Events`];
+    if (day !== undefined) {
+      const group = EV.clashes(day).find((numbers) => numbers.includes(thread.number));
+      if (group !== undefined) lines.push(`clashes with ${group.filter((n) => n !== thread.number).map((n) => eventTitle(this.threads.get(n)?.title ?? null)).join(', ')}`);
+      for (const booking of EV.doubleBooked(day)) if (booking.events.includes(thread.number)) lines.push(EV.doubleWords(booking));
+    }
+    const line = lines.filter((part) => part !== '').join(' · ');
+    return [
+      el('section', { class: 't-meet ev-strip-thread', 'aria-label': 'Event', 'data-state': event.state }, [
+        el('span', { class: 't-meet-cal', 'aria-hidden': 'true' }, [icon('ticket')]),
+        el('span', { class: 't-meet-when' }, [EV.STATE_WORDS[event.state], el('span', {}, [` · ${EV.goersWords(event)}`])]),
+        el('span', { class: 't-meet-with' }, [line === '' ? EV.STATE_NOTES[event.state] : line]),
+        el('span', { class: 't-meet-act' }, [
+          this.eventPop(thread.number, 'state', el('button', { type: 'button', class: 't-btn', 'data-act': 'event-state', 'data-n': String(thread.number), 'aria-haspopup': 'menu', 'aria-expanded': String(this.menuOpen(thread.number, 'state')) }, ['Change'])),
+          this.eventPop(thread.number, 'who', el('button', { type: 'button', class: 't-btn', 'data-act': 'event-who', 'data-n': String(thread.number), 'aria-haspopup': 'dialog', 'aria-expanded': String(this.menuOpen(thread.number, 'who')) }, ['Who goes'])),
+        ]),
+      ]),
+    ];
+  }
+
+  /** Today's one Events row, while an event needs him: what needs him and the next day, opening the room. */
+  eventsRows() {
+    const room = this.eventLayout();
+    const line = EV.todayLine(room, Date.now(), LOCALE);
+    if (line === null) return [];
+    const next = room.days[0];
+    const sub = next === undefined ? 'Nothing coming up' : EV.glance({ ...room, days: [next], undated: [], unanswered: [] }, Date.now(), LOCALE).split(' · ').slice(0, 2).join(' · ');
+    return [
+      el('a', { class: 't-row', href: EV.EVENTS_PATH, 'data-go': 'events' }, [
+        el('span', { class: 't-num' }, [icon('ticket')]),
+        el('span', { class: 't-row-main' }, [el('span', { class: 't-row-title' }, [`Events: ${line}`]), el('span', { class: 't-row-sub' }, [sub])]),
+        el('span', { class: 't-row-meta' }, [el('span', {}, ['Open'])]),
+      ]),
+    ];
   }
 
   /** @param {Thread} thread */
@@ -3177,7 +3749,8 @@ class Threads {
     const due = this.due();
     const fresh = this.fresh();
     const sat = this.sat();
-    const total = waitingRows.length + due.length + fresh.length + sat.length;
+    const eventRows = this.eventsRows();
+    const total = waitingRows.length + due.length + fresh.length + sat.length + eventRows.length;
     const date = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     /**
      * @param {string} title
@@ -3224,6 +3797,14 @@ class Threads {
                 el('span', { class: 't-hint' }, ['the day you set came round · ', el('span', { class: 't-keys-hint' }, [kbd('E'), ' done · ', kbd('H'), ' later'])]),
               ]),
               el('div', { class: 't-list t-list-due' }, due.map((thread) => this.dueRow(thread))),
+            ]),
+          ]
+        : []),
+      ...(eventRows.length > 0
+        ? [
+            el('section', { class: 't-section' }, [
+              el('div', { class: 't-section-head' }, [el('h2', {}, ['Events']), el('span', { class: 't-n' }, ['1']), el('span', { class: 't-hint' }, ['one line for every event that needs you'])]),
+              el('div', { class: 't-list' }, eventRows),
             ]),
           ]
         : []),
@@ -4064,6 +4645,7 @@ class Threads {
       ...(this.member ? [] : [this.moves(thread)]),
       ...this.askStrip(thread),
       ...this.meetingStrip(thread),
+      ...this.eventStrip(thread),
       ...this.reminderStrip(thread),
       summary,
       ...(this.reply ? [this.replyPanel(this.reply)] : []),
@@ -4587,6 +5169,7 @@ class Threads {
     out.push(el('button', { type: 'button', class: 't-btn', 'data-act': 'share' }, [icon('people'), 'Share ', kbd('S')]));
     out.push(el('button', { type: 'button', class: 't-btn', 'data-act': 'keep' }, [icon('stack'), 'Keep ', kbd('L')]));
     if (!thread.reminder) out.push(el('button', { type: 'button', class: 't-btn', 'data-act': 'remind' }, [icon('bell'), 'Remind ', kbd('Y')]));
+    if (!thread.event) out.push(this.eventPop(thread.number, 'state', el('button', { type: 'button', class: 't-btn', 'data-act': 'event-state', 'data-n': String(thread.number), 'aria-haspopup': 'menu', 'aria-expanded': String(this.menuOpen(thread.number, 'state')) }, [icon('ticket'), 'Event'])));
     out.push(el('span', { class: 't-grow' }));
     out.push(el('button', { type: 'button', class: 't-btn t-btn-quiet', 'data-act': 'edit' }, [icon('pen'), 'Edit ', kbd('W')]));
     return el('div', { class: 't-moves' }, out);
@@ -5327,6 +5910,9 @@ class Threads {
         break;
       case 'attendee-removed':
         [name, words] = ['people', ['took ', word(data.name ?? 'someone'), ' off the meeting']];
+        break;
+      case 'event-set':
+        [name, words] = ['ticket', [EV.eventEventWords(event.type, data) ?? event.type]];
         break;
       case 'reminder-set':
       case 'reminder-cleared':
@@ -6547,6 +7133,7 @@ class Threads {
           { label: 'Go to Meetings', hay: 'meetings calendar when', key: '', run: () => void this.go({ view: 'meetings' }) },
           { label: 'Go to Asks', hay: 'asks forms questions links answers', key: '', run: () => void this.go({ view: 'asks' }) },
           { label: 'Go to Distribution', hay: 'distribution posts platforms engage stigmer capsjump launch', key: '', run: () => void this.go({ view: 'distribution', product: 'stigmer' }) },
+          { label: 'Go to Events', hay: 'events meetups conferences going applied clash who goes', key: '', run: () => void this.go({ view: 'events' }) },
           { label: 'Go to Journal', hay: 'journal days diary story stories today page', key: '', run: () => void this.go({ view: 'journal' }) },
           { label: 'Go to Storylines', hay: 'storylines journal countdown trail', key: '', run: () => void this.go({ view: 'storylines' }) },
           { label: 'New thread', hay: 'new thread start create', key: 'N', run: () => this.openNew({ title: words !== '' && !/^#?\d+$/.test(words) ? words : '' }) },
@@ -8946,13 +9533,16 @@ class Threads {
                     ? 'asks'
                     : this.route.view === 'distribution'
                       ? 'distribution'
-                      : this.from;
+                      : this.route.view === 'events'
+                        ? 'events'
+                        : this.from;
         }
         this.openThread(Number(link.dataset.thread));
       } else if (link.dataset.person !== undefined) void this.go({ view: 'person', number: Number(link.dataset.person) });
       else if (link.dataset.collection !== undefined) void this.go({ view: 'collection', number: Number(link.dataset.collection) });
       else if (link.dataset.go === 'collections') void this.go({ view: 'collections' });
       else if (link.dataset.go === 'distribution') void this.go({ view: 'distribution', product: 'stigmer' });
+      else if (link.dataset.go === 'events') void this.go({ view: 'events' });
       else if (link.dataset.distribution === 'stigmer' || link.dataset.distribution === 'capsjump') void this.go({ view: 'distribution', product: link.dataset.distribution });
       else if (link.dataset.journal !== undefined) {
         const route = journalRoute(link.dataset.journal);
@@ -8986,6 +9576,20 @@ class Threads {
       this.keepScroll = true;
       this.render();
     }
+    // A click anywhere but an open event picker and its button closes the picker; so does its scrim, on a phone.
+    if (this.eventMenu !== null && (!target.closest('.ev-pop') || target.closest('.ev-scrim'))) {
+      this.eventMenu = null;
+      this.keepScroll = true;
+      this.render();
+      if (target.closest('.ev-scrim')) return;
+    }
+    // An event's row holds pickers, so it isn't a link: a click on it anywhere but its controls opens its thread.
+    const eventRow = target.closest('.ev-row');
+    if (eventRow instanceof HTMLElement && !target.closest('button, input, form, label, .ev-pop') && !wantsNewTab(event)) {
+      this.from = 'events';
+      this.openThread(Number(eventRow.dataset.thread));
+      return;
+    }
     // A row under Due holds buttons, so it isn't a link: a click on it anywhere but its controls opens its thread.
     const dueRow = target.closest('.t-row-due');
     if (dueRow instanceof HTMLElement && !target.closest('button, input, form, .t-later') && !wantsNewTab(event)) {
@@ -9011,10 +9615,15 @@ class Threads {
       button.dataset.go === 'asks' ||
       button.dataset.go === 'journal' ||
       button.dataset.go === 'collections' ||
-      button.dataset.go === 'distribution'
+      button.dataset.go === 'distribution' ||
+      button.dataset.go === 'events'
     ) {
       event.preventDefault();
       const go = button.dataset.go;
+      if (go === 'events') {
+        void this.go({ view: 'events' });
+        return;
+      }
       if (go === 'distribution') {
         void this.go({ view: 'distribution', product: 'stigmer' });
         return;
@@ -9130,6 +9739,36 @@ class Threads {
       case 'remind': {
         const which = this.route.view === 'thread' ? thread : this.threads.get(Number(button.dataset.threadAct));
         if (which) this.openReminder(which);
+        break;
+      }
+      case 'event-state':
+      case 'event-who':
+        this.toggleEventMenu(Number(button.dataset.n), button.dataset.act === 'event-who' ? 'who' : 'state');
+        break;
+      case 'event-set':
+        if (this.eventMenu !== null) this.pickState(this.eventMenu.number, button.dataset.state ?? '');
+        break;
+      case 'event-answer':
+        this.pickState(Number(button.dataset.n), button.dataset.state ?? '');
+        break;
+      case 'event-who-done':
+        this.saveWho();
+        break;
+      case 'event-close':
+        this.eventMenu = null;
+        this.keepScroll = true;
+        this.render();
+        break;
+      case 'events-past':
+        this.eventsPastOpen = !this.eventsPastOpen;
+        this.keepScroll = true;
+        this.render();
+        break;
+      case 'event-bar': {
+        // A bar is its row drawn on the hours: it selects the row, which the redraw scrolls to.
+        this.sel = Number(button.dataset.n);
+        this.keepScroll = true;
+        this.render();
         break;
       }
       case 'remind-done':
@@ -9693,6 +10332,7 @@ class Threads {
     if (kind === 'new') void this.saveNew();
     if (kind === 'meeting') void this.saveMeeting();
     if (kind === 'reminder') void this.saveReminder();
+    if (kind === 'event-new') this.addNamedGoer();
     if (kind === 'later') {
       const box = this.main.querySelector('#later-day');
       const thread = this.laterOf === null ? undefined : this.threads.get(this.laterOf);
@@ -9771,6 +10411,29 @@ class Threads {
     }
     if (this.overlay !== null) {
       this.onOverlayKey(event, typing);
+      return;
+    }
+    // An event's picker: Esc closes it, and on the state picker 1 to 6 pick a state.
+    if (this.eventMenu !== null && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.eventMenu = null;
+        this.keepScroll = true;
+        this.render();
+        return;
+      }
+      if (!typing && this.eventMenu.kind === 'state' && /^[1-6]$/.test(event.key)) {
+        event.preventDefault();
+        this.pickState(this.eventMenu.number, EV.STATES[Number(event.key) - 1] ?? '');
+        return;
+      }
+    }
+    // In the Events room, S picks the selected event's state and G who goes; nothing there is shared by a key.
+    if (this.route.view === 'events' && !typing && !event.metaKey && !event.ctrlKey && !event.altKey && this.sel !== null && (event.key === 's' || event.key === 'g')) {
+      if (this.threads.get(this.sel)?.event) {
+        event.preventDefault();
+        this.toggleEventMenu(this.sel, event.key === 's' ? 'state' : 'who');
+      }
       return;
     }
     // Later's menu: 1 tomorrow, 2 next Monday, 3 pick a day; Esc closes it.

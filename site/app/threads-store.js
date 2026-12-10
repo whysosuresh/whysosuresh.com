@@ -27,6 +27,10 @@
 // holds the words beside the threads, for him alone.
 // A person's call also lists the distribution acts that name them (`acts`).
 //
+// The Events room is one read (`eventsRoom`, src/events.ts): his pick of each event from the collection named Events,
+// and the threads filed there with no state yet; what each event is and who goes are on the threads themselves, and
+// `setEvent` sets the whole of a thread's event, or clears it.
+//
 // Distribution's room is one read per product (`distribution`, src/distribution.ts): its platforms, its acts since a
 // day, its weekly readings, the open threads of his Distribution collection in its space and the newest Engage log;
 // the page only reads it, because the recorder sync writes it.
@@ -90,8 +94,10 @@
  *   feedAt?: string | null, senderNumber?: number | null, shared?: number, waiting?: boolean,
  *   shareKey?: string | null, publicByNumber?: boolean,
  *   meeting?: import('./meetings.js').Meeting | null, ask?: AskMark | null,
- *   reminder?: import('./reminders.js').Reminder | null
+ *   reminder?: import('./reminders.js').Reminder | null, event?: import('./events.js').Event | null
  * }} Thread
+ * @typedef {{ today: string, collection: number | null, events: (Thread & { rank: number | null })[], truncated: boolean,
+ *   unset: { number: number, title: string | null }[] }} EventsRoom
  * @typedef {'draft' | 'open' | 'closed'} AskState
  * @typedef {{ slug: string, state: AskState } | { number?: number, slug: string, title: string | null }} AskMark
  *   What a thread says about asks: on an ask's own thread its slug and state; on a response thread the ask it answers
@@ -518,6 +524,23 @@ export async function meet(number, meeting) {
  */
 export async function remind(number, change) {
   return /** @type {{ thread: Thread }} */ (await post(`/threads/${number}/reminder`, change)).thread;
+}
+
+/**
+ * Sets a thread's event whole (where it stands, whether he goes, who of us goes: a person by number, someone new by a
+ * name), or clears it with null; answers the thread as it now is.
+ * @param {number} number
+ * @param {{ state: import('./events.js').State, self: boolean, goers: (number | { name: string })[] } | null} event
+ * @returns {Promise<Thread>}
+ */
+export async function setEvent(number, event) {
+  const body = event ?? { state: null, self: false, goers: [] };
+  return /** @type {{ thread: Thread }} */ (await post(`/threads/${number}/event`, body)).thread;
+}
+
+/** The Events room: his pick of each event, and the threads in Events with no state yet. @returns {Promise<EventsRoom>} */
+export async function eventsRoom() {
+  return /** @type {EventsRoom} */ (await call('/events', { method: 'GET' }));
 }
 
 /**
