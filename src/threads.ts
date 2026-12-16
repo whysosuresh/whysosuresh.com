@@ -384,7 +384,7 @@ function eventFacetView(row: ThreadRow): JsonValue {
   const event = eventOf(row);
   if (event === null) return null;
   const goers = event.goers.map((goer) => ({ ...goer, email: null })).sort(byName);
-  return { state: event.state, self: event.self, goers: goers.map((goer) => ({ number: goer.number, name: goer.name, photo: goer.photo })) };
+  return { state: event.state, self: event.self, goers: goers.map((goer) => ({ number: goer.number, name: goer.name, photo: goer.photo })), link: event.link, closes: event.closes };
 }
 
 /**

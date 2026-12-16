@@ -155,7 +155,7 @@ export const isTab = isList;
 // to tell an invited reader which attendee is them. A response thread reads its ask's number, slug and title the same way,
 // and an event its people who go (`event_goers`), by number, name and photo, in no promised order either.
 export const COLUMNS =
-  "id, number, created_at, source, space, title, body, summary, status, kind, sender_name, sender_email, drop_reason, reply_opened_at, origin_ref, filed_link, moved_at, COALESCE(activity_at, created_at) AS activity_at, main, link_url, link_title, public_at, feed_at, share_key, public_by_number, person_id, (SELECT people.number FROM people WHERE people.id = threads.person_id) AS sender_number, meeting_when, meeting_minutes, meeting_where, (SELECT json_group_array(json_object('number', people.number, 'name', people.name, 'email', people.email, 'photo', people.photo_id)) FROM attendees JOIN people ON people.id = attendees.person_id WHERE attendees.thread_id = threads.id) AS meeting_people, ask_slug, ask_state, ask_thread_id, (SELECT asked.number FROM threads AS asked WHERE asked.id = threads.ask_thread_id) AS ask_of_number, (SELECT asked.ask_slug FROM threads AS asked WHERE asked.id = threads.ask_thread_id) AS ask_of_slug, (SELECT asked.title FROM threads AS asked WHERE asked.id = threads.ask_thread_id) AS ask_of_title, remind_start, remind_on, remind_every, event_state, event_self, (SELECT json_group_array(json_object('number', people.number, 'name', people.name, 'photo', people.photo_id)) FROM event_goers JOIN people ON people.id = event_goers.person_id WHERE event_goers.thread_id = threads.id) AS event_goers";
+  "id, number, created_at, source, space, title, body, summary, status, kind, sender_name, sender_email, drop_reason, reply_opened_at, origin_ref, filed_link, moved_at, COALESCE(activity_at, created_at) AS activity_at, main, link_url, link_title, public_at, feed_at, share_key, public_by_number, person_id, (SELECT people.number FROM people WHERE people.id = threads.person_id) AS sender_number, meeting_when, meeting_minutes, meeting_where, (SELECT json_group_array(json_object('number', people.number, 'name', people.name, 'email', people.email, 'photo', people.photo_id)) FROM attendees JOIN people ON people.id = attendees.person_id WHERE attendees.thread_id = threads.id) AS meeting_people, ask_slug, ask_state, ask_thread_id, (SELECT asked.number FROM threads AS asked WHERE asked.id = threads.ask_thread_id) AS ask_of_number, (SELECT asked.ask_slug FROM threads AS asked WHERE asked.id = threads.ask_thread_id) AS ask_of_slug, (SELECT asked.title FROM threads AS asked WHERE asked.id = threads.ask_thread_id) AS ask_of_title, remind_start, remind_on, remind_every, event_state, event_self, event_link, event_closes, (SELECT json_group_array(json_object('number', people.number, 'name', people.name, 'photo', people.photo_id)) FROM event_goers JOIN people ON people.id = event_goers.person_id WHERE event_goers.thread_id = threads.id) AS event_goers";
 
 export interface ThreadRow {
   id: string;
@@ -212,6 +212,8 @@ export interface ThreadRow {
   /** Where it stands as an event (site/app/events.js), null while it is none; 1 when he goes himself, else 0. */
   event_state: string | null;
   event_self: number;
+  event_link: string | null;
+  event_closes: string | null;
   /** Who of us goes besides him, as a JSON array of `{number, name, photo}` in no promised order. */
   event_goers: string;
   /** On a list's rows only (`LIST_EXTRAS`): how many people the thread is shared with now. */
@@ -1610,6 +1612,9 @@ export interface EventFacet {
   readonly state: EventState;
   readonly self: boolean;
   readonly goers: readonly Attendee[];
+  /** Where he registers and the last day it is open; null takes one off, and one left out stays as it is. */
+  readonly link?: string | null;
+  readonly closes?: string | null;
 }
 
 /** Who goes to an event as the door shows them: by number, name and photo, as a meeting's people are. */
@@ -1620,10 +1625,12 @@ export interface EventGoer {
 }
 
 /** The event a row holds now, as the door shows it to the owner and the sync; null while it is none. */
-export function eventOf(row: Pick<ThreadRow, "event_state" | "event_self" | "event_goers">): { state: string; self: boolean; goers: EventGoer[] } | null {
+export function eventOf(
+  row: Pick<ThreadRow, "event_state" | "event_self" | "event_goers" | "event_link" | "event_closes">,
+): { state: string; self: boolean; goers: EventGoer[]; link: string | null; closes: string | null } | null {
   if (row.event_state === null) return null;
   const goers = JSON.parse(row.event_goers) as EventGoer[];
-  return { state: row.event_state, self: row.event_self === 1, goers };
+  return { state: row.event_state, self: row.event_self === 1, goers, link: row.event_link, closes: row.event_closes };
 }
 
 /** A JSON boolean in SQL, from a 0 or 1 expression. */
@@ -1632,7 +1639,7 @@ function jsonBool(expression: string): string {
 }
 
 /** The event a row holds now, as a JSON object (null while it is none): what `event-set` keeps as `from`. */
-const EVENT_NOW = `CASE WHEN threads.event_state IS NULL THEN NULL ELSE json_object('state', threads.event_state, 'self', ${jsonBool("threads.event_self = 1")}, 'goers', json((SELECT json_group_array(json_object('person', people.number, 'name', people.name)) FROM event_goers JOIN people ON people.id = event_goers.person_id WHERE event_goers.thread_id = threads.id))) END`;
+const EVENT_NOW = `CASE WHEN threads.event_state IS NULL THEN NULL ELSE json_object('state', threads.event_state, 'self', ${jsonBool("threads.event_self = 1")}, 'goers', json((SELECT json_group_array(json_object('person', people.number, 'name', people.name)) FROM event_goers JOIN people ON people.id = event_goers.person_id WHERE event_goers.thread_id = threads.id)), 'link', threads.event_link, 'closes', threads.event_closes) END`;
 
 /**
  * Sets a thread's event, the whole of it, or (null) clears it, with its `event-set` event and the thread's last
@@ -1661,7 +1668,7 @@ export async function setEvent(db: D1Database, number: number, event: EventFacet
     const u = new Params();
     const update = statement(
       db,
-      `UPDATE threads SET event_state = NULL, event_self = 0, activity_at = ${u.add(now)} WHERE ${held(u)} RETURNING ${COLUMNS}`,
+      `UPDATE threads SET event_state = NULL, event_self = 0, event_link = NULL, event_closes = NULL, activity_at = ${u.add(now)} WHERE ${held(u)} RETURNING ${COLUMNS}`,
       u,
     );
     const [, , updated] = await db.batch<ThreadRow>([recorded, off, update]);
@@ -1694,7 +1701,10 @@ export async function setEvent(db: D1Database, number: number, event: EventFacet
   }
   const e = new Params();
   const goers = `json((SELECT json_group_array(json_object('person', people.number, 'name', people.name)) FROM people WHERE ${going(e)}))`;
-  const to = `json_object('state', ${e.add(event.state)}, 'self', ${jsonBool(e.add(event.self ? 1 : 0) + " = 1")}, 'goers', ${goers})`;
+  // A part left out reads as the row's own, which every statement before the update still holds.
+  const link = event.link === undefined ? "threads.event_link" : e.add(event.link);
+  const closes = event.closes === undefined ? "threads.event_closes" : e.add(event.closes);
+  const to = `json_object('state', ${e.add(event.state)}, 'self', ${jsonBool(e.add(event.self ? 1 : 0) + " = 1")}, 'goers', ${goers}, 'link', ${link}, 'closes', ${closes})`;
   statements.push(
     statement(
       db,
@@ -1717,7 +1727,7 @@ export async function setEvent(db: D1Database, number: number, event: EventFacet
   statements.push(
     statement(
       db,
-      `UPDATE threads SET event_state = ${u.add(event.state)}, event_self = ${u.add(event.self ? 1 : 0)}, activity_at = ${u.add(now)} WHERE ${held(u)} RETURNING ${COLUMNS}`,
+      `UPDATE threads SET event_state = ${u.add(event.state)}, event_self = ${u.add(event.self ? 1 : 0)}${event.link === undefined ? "" : `, event_link = ${u.add(event.link)}`}${event.closes === undefined ? "" : `, event_closes = ${u.add(event.closes)}`}, activity_at = ${u.add(now)} WHERE ${held(u)} RETURNING ${COLUMNS}`,
       u,
     ),
   );

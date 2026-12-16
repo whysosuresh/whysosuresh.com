@@ -13,8 +13,8 @@
 // and on Today the latest day's card, its countdowns from today in his own zone, and its question with a box to
 // answer it, kept with Undo. The views, each at its own address: Today
 // (/: the next meeting as a card, then threads waiting on him, one line for the events that need him, new ones, and
-// open threads that sat a week untouched, an event never among them), the Events room (/events: each day's hours with
-// its events drawn on them, so a clash shows, then a row per event whose state and who goes are pickers, see
+// open threads that sat a week untouched, an event never among them), the Events room (/events: what is coming, by day,
+// each event once with his next step beside it, a clash said as who takes which, and the past apart, see
 // site/app/events.js), the Threads room (/threads/, or /threads/?only=act&space=company: two tabs, Pending
 // and Done, by where a thread stands (site/app/standing.js), Pending with a line of counts that shows one open status
 // at a time and a tag on every row, and the five spaces), and a thread
@@ -1081,20 +1081,6 @@ function avatar(who, name, photo = null) {
   return el('span', { class: 't-av', 'aria-hidden': 'true' }, [(name.trim().charAt(0) || '?').toUpperCase()]);
 }
 
-/** An event's title in its room: "Event:" and the date the day already says are left off. @param {string | null} title */
-function eventTitle(title) {
-  const words = (title ?? '').replace(/^Event:\s*/i, '').replace(/\s+·\s+[^·]*$/, '').trim();
-  return words === '' ? 'Untitled' : words;
-}
-
-/** An hour on a day's strip: "9 am" first, then "10", "11", "12 pm", "1". @param {number} hour @param {boolean} first */
-function hourWords(hour, first) {
-  const n = hour % 24;
-  const twelve = n % 12 === 0 ? 12 : n % 12;
-  if (n === 12) return '12 pm';
-  return first ? `${twelve} ${n < 12 ? 'am' : 'pm'}` : String(twelve);
-}
-
 /** What came of a past event: its summary's Decided line, which the sync writes after he says Went. @param {string | null} summary */
 function decidedLine(summary) {
   return (summary ?? '').split('\n').map((line) => line.trim()).find((line) => line.startsWith('Decided:')) ?? '';
@@ -1112,7 +1098,7 @@ function goerFace(goer, double) {
 
 /** An event as its history line reads it. @param {import('./events.js').Event | null} event */
 function eventSide(event) {
-  return event === null ? null : { state: event.state, self: event.self, goers: event.goers.map((goer) => ({ person: goer.number, name: goer.name })) };
+  return event === null ? null : { state: event.state, self: event.self, goers: event.goers.map((goer) => ({ person: goer.number, name: goer.name })), link: event.link ?? null, closes: event.closes ?? null };
 }
 
 /**
@@ -1399,7 +1385,14 @@ class Threads {
     this.eventsLoaded = false;
     this.eventsFailed = false;
     /** Whether the room's Past is open. */
-    this.eventsPastOpen = false;
+    /** The Events room's tab, its filter, the day picked on its strip, and the event whose details are open. @type {'upcoming' | 'past'} */
+    this.eventsTab = 'upcoming';
+    /** @type {'all' | 'apply' | 'in'} */
+    this.eventsFilter = 'all';
+    /** @type {string | null} */
+    this.eventsDay = null;
+    /** @type {number | null} */
+    this.eventsOpen = null;
     /** @type {EventMenu | null} */
     this.eventMenu = null;
     /** The platforms opened in the room, by product and slug; whether its log shows every act. @type {Set<string>} */
@@ -2475,7 +2468,7 @@ class Threads {
     }
     // So does a kept thread's row, which ⌥↑ and ⌥↓ move while it has the focus, whichever redraw took it away.
     if (this.keptFocus !== null && this.route.view === 'collection' && (document.activeElement === null || document.activeElement === document.body)) this.focusKept(this.keptFocus);
-    const selected = this.main.querySelector('.t-row[aria-selected="true"], .ev-row[aria-selected="true"]');
+    const selected = this.main.querySelector('.t-row[aria-selected="true"], .ev-row[aria-selected="true"], .ev-past[aria-selected="true"]');
     if (selected && this.route.view !== 'thread') selected.scrollIntoView({ block: 'nearest' });
   }
 
@@ -3063,12 +3056,33 @@ class Threads {
     return room.unanswered.filter((thread) => thread.status !== 'done' && thread.status !== 'dropped');
   }
 
-  /** The threads J and K walk in the room, in its order: the days, No date yet, Did anyone go?, then Past while it is open. */
+  /**
+   * The Upcoming tab as its strip and filter leave it: the days with the events they keep, and the undated ones.
+   * @param {import('./events.js').Layout} room
+   */
+  eventsKept(room) {
+    const keep = (/** @type {import('./events.js').EventThread} */ thread) => this.eventsFilter === 'all' || (thread.event?.state === 'found') === (this.eventsFilter === 'apply');
+    const days = room.days.filter((day) => this.eventsDay === null || day.key === this.eventsDay).map((day) => ({ day, rows: day.events.filter(keep) }));
+    return { days: days.filter((one) => one.rows.length > 0), undated: this.eventsDay === null ? room.undated.filter(keep) : [] };
+  }
+
+  /** The Past tab: the events someone went to, then those nobody did, newest first, one called off before its day among them. @param {import('./events.js').Layout} room */
+  eventsDone(room) {
+    const unanswered = this.unansweredEvents(room);
+    const done = [...room.off, ...room.past.filter((thread) => !unanswered.includes(thread))];
+    return { went: done.filter((thread) => thread.event?.state === 'went'), skipped: done.filter((thread) => thread.event?.state !== 'went') };
+  }
+
+  /** The threads J and K walk in the room, as the tab shown lists them. */
   eventOrder() {
     const room = this.eventLayout();
-    const unanswered = this.unansweredEvents(room);
-    const past = this.eventsPastOpen ? room.past.filter((thread) => !unanswered.includes(thread)) : [];
-    return [...room.days.flatMap((day) => day.events), ...room.undated, ...unanswered, ...past].map((thread) => thread.number);
+    if (this.eventsTab === 'past') {
+      const { went, skipped } = this.eventsDone(room);
+      return [...went, ...skipped].map((thread) => thread.number);
+    }
+    const { days, undated } = this.eventsKept(room);
+    const unanswered = this.eventsFilter === 'all' && this.eventsDay === null ? this.unansweredEvents(room) : [];
+    return [...unanswered, ...days.flatMap((one) => one.rows), ...undated].map((thread) => thread.number);
   }
 
   /** The threads filed in Events with no state yet, as the room's call named them and the list still has them. */
@@ -3102,221 +3116,238 @@ class Threads {
   }
 
   /**
-   * The Events room: the line that says what is coming and what needs him, then each day coming with a strip of its
-   * hours (events that overlap stack, a clash is a shaded band) and a row per event, its state and who goes each a
-   * picker; then the threads in Events with no state, No date yet, Did anyone go? and Past, folded.
+   * The Events room: the line that says what is next and what needs him, then Upcoming or Past. Upcoming is the two
+   * weeks ahead as a strip of days that narrows the list, a filter, what still needs an answer or a state, and each
+   * day's events, every one once. Past is what came of the rest.
    */
   eventsView() {
     const now = Date.now();
     const room = this.eventLayout();
-    const unanswered = this.unansweredEvents(room);
-    const answered = room.past.filter((thread) => !unanswered.includes(thread));
-    const unset = this.unsetEvents();
-    /** @param {string} state @param {string} words */
-    const swatch = (state, words) => el('span', {}, [el('i', { class: 'ev-swatch', 'data-state': state }), words]);
-    /** @param {string} title @param {number} n @param {string} hint @param {Node[]} body */
-    const section = (title, n, hint, body) =>
-      el('section', { class: 't-section' }, [
-        el('div', { class: 't-section-head' }, [el('h2', {}, [title]), el('span', { class: 't-n' }, [String(n)]), el('span', { class: 't-hint' }, [hint])]),
-        ...body,
-      ]);
+    const { went, skipped } = this.eventsDone(room);
+    const coming = [...room.days.flatMap((day) => day.events), ...room.undated];
+    const past = this.eventsTab === 'past';
+    /** @param {'upcoming' | 'past'} which @param {string} words */
+    const tab = (which, words) => el('button', { type: 'button', 'data-act': 'events-tab', 'data-tab': which, 'aria-pressed': String(this.eventsTab === which) }, [words]);
     /** @type {Node[]} */
     const parts = [
-      el('div', { class: 't-head' }, [
-        el('div', {}, [el('h1', {}, ['Events']), el('p', {}, [EV.glance(room, now, LOCALE)])]),
-        el('div', { class: 'ev-legend', 'aria-label': "What a bar's look says" }, [swatch('going', 'Going'), swatch('applied', 'Applied'), swatch('waitlist', 'Waitlist'), swatch('found', 'Not applied')]),
+      el('div', { class: 't-head ev-head' }, [
+        el('div', {}, [el('h1', {}, ['Events']), el('p', {}, [EV.headline(room, now, LOCALE)])]),
+        el('div', { class: 't-seg ev-tabs' }, [tab('upcoming', `Upcoming ${coming.length}`), tab('past', `Past ${went.length + skipped.length}`)]),
       ]),
     ];
     if (this.eventsFailed) parts.push(el('p', { class: 't-note' }, ["Your picks didn't load. Reload to try again."]));
-    if (unset.length > 0) {
-      parts.push(
-        section('In Events, not an event yet', unset.length, 'filed but never given a state', [
-          el(
-            'div',
-            { class: 't-list ev-unset' },
-            unset.map((one) => {
-              const thread = this.threads.get(one.number);
-              return el('div', { class: 't-row', 'data-thread': String(one.number) }, [
-                el('span', { class: 't-num' }, [`#${one.number}`]),
-                el('span', { class: 't-row-main' }, [
-                  el('a', { class: 't-row-title t-row-link', href: thread ? threadPath(thread) : `/threads/${one.number}`, 'data-thread': String(one.number) }, [eventTitle(thread?.title ?? one.title)]),
-                  el('span', { class: 't-row-sub' }, ['Not on any day until it has a state']),
-                ]),
-                el('span', { class: 't-row-meta' }, [this.eventPop(one.number, 'state', el('button', { type: 'button', class: 't-btn', 'data-act': 'event-state', 'data-n': String(one.number), 'aria-haspopup': 'menu', 'aria-expanded': String(this.menuOpen(one.number, 'state')) }, ['Make it an event']))]),
-              ]);
-            }),
-          ),
-        ]),
-      );
-    }
-    for (const day of room.days) parts.push(this.eventDay(day, now));
-    if (room.days.length === 0) parts.push(el('div', { class: 't-list' }, [el('div', { class: 't-empty' }, ['Nothing coming up. The sync adds events as it finds them.'])]));
-    if (room.undated.length > 0) parts.push(section('No date yet', room.undated.length, 'by your pick', [el('div', { class: 'ev-card' }, room.undated.map((thread) => this.eventRow(thread, {})))]));
-    if (unanswered.length > 0) parts.push(section('Did anyone go?', unanswered.length, 'past, and nobody said', [el('div', { class: 'ev-card' }, unanswered.map((thread) => this.eventRow(thread, { past: true, answer: true })))]));
-    if (answered.length > 0) {
-      const open = this.eventsPastOpen;
-      parts.push(
-        section('Past', answered.length, `last ${EV.PAST_DAYS} days, newest first`, [
-          el('div', { class: 'ev-card' }, [
-            el('button', { type: 'button', class: 't-fold ev-fold', 'data-act': 'events-past', 'aria-expanded': String(open) }, [`${open ? 'Hide' : 'Show'} ${answered.length} past event${answered.length === 1 ? '' : 's'}`, icon('chev')]),
-            ...(open ? [el('div', { class: 'ev-fold-list' }, answered.map((thread) => this.eventRow(thread, { past: true })))] : []),
-          ]),
-        ]),
-      );
-    }
+    parts.push(...(past ? this.eventsPastView(went, skipped) : this.eventsComingView(room, coming, now)));
     return el('div', { class: 't-wrap ev-room' }, parts);
   }
 
   /**
-   * A day coming: its header, its strip of hours, who is down for two at once, then its rows, each clash's rows
-   * bracketed under a line that says so.
-   * @param {import('./events.js').Day} day @param {number} now
+   * A section of the room: its name, how many, a word on what it is, and its rows in one card.
+   * @param {string} title @param {number} n @param {string} hint @param {Node[]} body
    */
-  eventDay(day, now) {
-    const groups = EV.clashes(day);
-    const doubles = EV.doubleBooked(day);
-    /** @type {Map<number, number>} */
-    const groupOf = new Map();
-    groups.forEach((group, index) => group.forEach((number) => groupOf.set(number, index)));
-    /** @type {Map<number, Set<string>>} */
-    const doubled = new Map();
-    for (const booking of doubles) {
-      const who = 'self' in booking.who ? 'self' : `p${booking.who.number}`;
-      for (const number of booking.events) doubled.set(number, (doubled.get(number) ?? new Set()).add(who));
-    }
-    /** @type {Node[]} */
-    const rows = [];
-    /** @type {Set<number>} */
-    const opened = new Set();
-    day.events.forEach((thread, index) => {
-      const group = groupOf.get(thread.number);
-      if (group !== undefined && !opened.has(group)) {
-        opened.add(group);
-        const n = groups[group]?.length ?? 0;
-        rows.push(el('div', { class: 'ev-clash-head' }, ['Clash ', el('span', {}, [`· these ${n} overlap; one of you can be at only one`])]));
-      }
-      const next = day.events[index + 1];
-      const end = group !== undefined && (next === undefined || groupOf.get(next.number) !== group);
-      rows.push(this.eventRow(thread, { clash: group, clashEnd: end, doubled: doubled.get(thread.number) ?? new Set() }));
-    });
-    const [date = '', rest] = EV.dayHead(day.key, now, LOCALE).split(' · ');
-    const hint = [groups.length > 0 ? `${groups.length} clash${groups.length === 1 ? '' : 'es'}` : '', doubles.length > 0 ? `${doubles.length} double-booked` : ''].filter((part) => part !== '').join(' · ');
-    return el('section', { class: 't-section ev-day', 'data-day': day.key }, [
-      el('div', { class: 't-section-head' }, [
-        el('h2', {}, [date, ...(rest === undefined ? [] : [el('span', { class: 'ev-in' }, [` · ${rest}`])])]),
-        el('span', { class: 't-n' }, [String(day.events.length)]),
-        el('span', { class: 't-hint' }, [hint]),
-      ]),
-      el('div', { class: 'ev-card' }, [
-        this.eventStripOf(day, groups),
-        ...doubles.map((booking) => el('p', { class: 'ev-double' }, [el('span', { class: 'ev-bang', 'aria-hidden': 'true' }, ['!']), EV.doubleWords(booking)])),
-        ...rows,
-      ]),
+  eventSection(title, n, hint, body) {
+    return el('section', { class: 't-section' }, [
+      el('div', { class: 't-section-head' }, [el('h2', {}, [title]), el('span', { class: 't-n' }, [String(n)]), el('span', { class: 't-hint' }, [hint])]),
+      el('div', { class: 'ev-card' }, body),
     ]);
   }
 
-  /**
-   * A day's strip of hours: an hour's tick and its label, a shaded band behind each clash, and a bar per event in its
-   * lane, filled for Going, outlined for Applied, hatched for Waitlist, dashed for Not applied, faint once over; a bar
-   * fades out when its length isn't known, and one with no time spans the strip dotted.
-   * @param {import('./events.js').Day} day @param {number[][]} groups
-   */
-  eventStripOf(day, groups) {
-    const strip = EV.strip(day);
-    const span = strip.to - strip.from;
-    /** @param {number} minutes */
-    const at = (minutes) => ((minutes - strip.from) / span) * 100;
-    /** @param {HTMLElement} node @param {Record<string, string>} style */
-    const placed = (node, style) => {
-      for (const [key, value] of Object.entries(style)) node.style.setProperty(key, value);
-      return node;
-    };
+  /** The Upcoming tab. @param {import('./events.js').Layout} room @param {import('./events.js').EventThread[]} coming @param {number} now */
+  eventsComingView(room, coming, now) {
+    const whole = this.eventsFilter === 'all' && this.eventsDay === null;
+    const unanswered = whole ? this.unansweredEvents(room) : [];
+    const unset = whole ? this.unsetEvents() : [];
+    const { days, undated } = this.eventsKept(room);
+    const toApply = coming.filter((thread) => thread.event?.state === 'found').length;
+    /** @param {'all' | 'apply' | 'in'} which @param {string} words @param {number} n */
+    const filter = (which, words, n) => el('button', { type: 'button', class: 'ev-filter', 'data-act': 'events-filter', 'data-filter': which, 'aria-pressed': String(this.eventsFilter === which) }, [`${words} ${n}`]);
     /** @type {Node[]} */
-    const labels = [];
-    /** @type {Node[]} */
-    const ticks = [];
-    for (let minutes = strip.from; minutes <= strip.to; minutes += 60) {
-      ticks.push(placed(el('span', { class: 'ev-tick' }), { left: `${at(minutes)}%` }));
-      if (minutes < strip.to) labels.push(placed(el('span', {}, [hourWords(minutes / 60, minutes === strip.from)]), { left: `${at(minutes)}%` }));
-    }
-    const byNumber = new Map(strip.bars.map((bar) => [bar.number, bar]));
-    const bands = groups.map((group) => {
-      const bars = group.flatMap((number) => {
-        const bar = byNumber.get(number);
-        return bar === undefined ? [] : [bar];
-      });
-      const from = Math.min(...bars.map((bar) => bar.from));
-      const to = Math.max(...bars.map((bar) => bar.to));
-      return placed(el('span', { class: 'ev-band' }, [el('span', { class: 'ev-band-lbl' }, [`Clash · ${group.length}`])]), { left: `calc(${at(from)}% - 3px)`, width: `calc(${at(to) - at(from)}% + 6px)` });
-    });
-    const bars = strip.bars.map((bar) => {
-      const thread = this.threads.get(bar.number);
-      const title = eventTitle(thread?.title ?? null);
-      const label = bar.timed ? title : `${title} · time not set`;
-      return placed(
-        el('button', { type: 'button', class: 'ev-bar', 'data-act': 'event-bar', 'data-n': String(bar.number), 'data-state': bar.state, 'data-timed': String(bar.timed), 'data-len': bar.lengthKnown || !bar.timed ? 'known' : 'unknown', tabindex: '-1', title: `${label} · ${EV.STATE_WORDS[bar.state]}` }, [label]),
-        { left: `${at(bar.from)}%`, width: `calc(${at(bar.to) - at(bar.from)}% - 2px)`, top: `${bar.lane * 27 + 2}px` },
+    const parts = [
+      el(
+        'div',
+        { class: 'ev-ahead' },
+        EV.ahead(room, now).map((day, i) => {
+          const date = new Date(`${day.key}T12:00:00Z`);
+          /** @param {Intl.DateTimeFormatOptions} how */
+          const said = (how) => new Intl.DateTimeFormat(LOCALE, { ...how, timeZone: 'UTC' }).format(date);
+          const n = day.events.length;
+          return el(
+            'button',
+            { type: 'button', 'data-act': 'events-day', 'data-day': day.key, 'aria-pressed': String(this.eventsDay === day.key), 'aria-label': `${EV.dayWords(day.key, now, LOCALE)}, ${n} event${n === 1 ? '' : 's'}`, ...(n === 0 ? { disabled: '' } : {}) },
+            [
+              el('span', {}, [i === 0 ? 'Today' : said({ weekday: 'short' })]),
+              el('b', {}, [said({ day: 'numeric' })]),
+              el('span', { class: 'ev-dots' }, day.events.slice(0, 5).map((thread) => el('i', { 'data-going': String(thread.event?.state === 'going') }))),
+            ],
+          );
+        }),
+      ),
+      el('div', { class: 'ev-bar-row' }, [
+        el('div', { class: 'ev-filters' }, [filter('all', 'All', coming.length), filter('apply', 'To apply', toApply), filter('in', 'Applied or going', coming.length - toApply)]),
+        el('div', { class: 'ev-key', 'aria-hidden': 'true' }, [el('span', {}, [el('i', { 'data-going': 'true' }), 'Going']), el('span', {}, [el('i', { 'data-going': 'false' }), 'Not yet'])]),
+      ]),
+    ];
+    if (unanswered.length > 0) parts.push(this.eventSection('Did anyone go?', unanswered.length, 'past, and nobody said', unanswered.map((thread) => this.eventPastRow(thread, true))));
+    if (unset.length > 0) {
+      parts.push(
+        this.eventSection(
+          'In Events, not an event yet',
+          unset.length,
+          'filed but never given a state',
+          unset.map((one) => {
+            const thread = this.threads.get(one.number);
+            return el('div', { class: 'ev-past' }, [
+              el('span', { class: 'ev-time' }, ['No state']),
+              el('div', { class: 'ev-main' }, [
+                el('a', { class: 'ev-title t-row-link', href: thread ? threadPath(thread) : `/threads/${one.number}`, 'data-thread': String(one.number) }, [EV.eventTitle(thread?.title ?? one.title)]),
+                el('span', { class: 'ev-sub' }, ['Not on any day until it has a state']),
+              ]),
+              el('div', { class: 'ev-next' }, [this.stateButton(one.number, 'Make it an event')]),
+            ]);
+          }),
+        ),
       );
-    });
-    return el('div', { class: 'ev-strip', 'data-bands': String(groups.length > 0), 'aria-hidden': 'true' }, [
-      el('div', { class: 'ev-axis' }, labels),
-      placed(el('div', { class: 'ev-lanes' }, [...ticks, ...bands, ...bars]), { height: `${strip.lanes * 27 + 2}px` }),
+    }
+    for (const { day, rows } of days) parts.push(this.eventDay(day, rows, now));
+    if (undated.length > 0) parts.push(this.eventSection('No date yet', undated.length, 'by your pick', undated.map((thread) => this.eventRow(thread, null, now))));
+    if (days.length === 0 && undated.length === 0) {
+      parts.push(el('div', { class: 't-list' }, [el('div', { class: 't-empty' }, [coming.length === 0 ? 'Nothing coming up. The sync adds events as it finds them.' : 'Nothing here. Pick another day, or All.'])]));
+    }
+    return parts;
+  }
+
+  /** The Past tab: what someone went to with what came of it, then what nobody did. @param {import('./events.js').EventThread[]} went @param {import('./events.js').EventThread[]} skipped */
+  eventsPastView(went, skipped) {
+    if (went.length + skipped.length === 0) return [el('div', { class: 't-list' }, [el('div', { class: 't-empty' }, ['Nothing in the last 90 days.'])])];
+    return [
+      ...(went.length > 0 ? [this.eventSection('Went', went.length, `last ${EV.PAST_DAYS} days, newest first`, went.map((thread) => this.eventPastRow(thread, false)))] : []),
+      ...(skipped.length > 0 ? [this.eventSection('Skipped', skipped.length, '', skipped.map((thread) => this.eventPastRow(thread, false)))] : []),
+    ];
+  }
+
+  /**
+   * A day coming: its header, each clash as a plan, then its rows; on a day with a clash every row has its hours drawn
+   * on the day's own scale, one under another, so what overlaps shows.
+   * @param {import('./events.js').Day} day @param {import('./events.js').EventThread[]} rows @param {number} now
+   */
+  eventDay(day, rows, now) {
+    const groups = EV.clashes(day);
+    const strip = groups.length > 0 ? EV.strip(day) : null;
+    const [date = '', rest] = EV.dayHead(day.key, now, LOCALE).split(' · ');
+    return el('section', { class: 't-section ev-day', 'data-day': day.key }, [
+      el('div', { class: 't-section-head' }, [el('h2', {}, [date, ...(rest === undefined ? [] : [el('span', { class: 'ev-in' }, [` · ${rest}`])])])]),
+      el('div', { class: 'ev-card' }, [...groups.map((group) => el('p', { class: 'ev-plan' }, [EV.planWords(day, group)])), ...rows.map((thread) => this.eventRow(thread, strip, now))]),
     ]);
   }
 
   /**
-   * An event's row: its time (its day once past), its title opening the thread, its length, where and his pick, what
-   * came of it once past, then its state and who goes, each a picker, and its number. A row with buttons in it can't
-   * be a link, so its title is the link and a click anywhere else on it opens the thread too.
-   * @param {import('./events.js').EventThread} thread
-   * @param {{ past?: boolean, answer?: boolean, clash?: number | undefined, clashEnd?: boolean, doubled?: Set<string> }} how
+   * An event's row: its time, its title (which opens its details), where and how long, its hours drawn beside the
+   * others' on a day with a clash, and his next step; its details under it while open.
+   * @param {import('./events.js').EventThread} thread @param {ReturnType<typeof EV.strip> | null} strip @param {number} now
    */
-  eventRow(thread, how) {
-    const meeting = thread.meeting;
+  eventRow(thread, strip, now) {
     const event = /** @type {import('./events.js').Event} */ (thread.event);
-    const time = how.past && meeting ? EV.dayWords(partsOf(meeting.when, HIS_ZONE).day, Date.now(), LOCALE) : meeting ? EV.timeWords(meeting, LOCALE) : 'No date';
-    const timeSmall = how.past && meeting && !isDay(meeting.when) ? EV.timeWords(meeting, LOCALE) : '';
-    const pick = EV.rankWords(thread.rank);
-    const decided = how.past ? decidedLine(thread.summary ?? null) : '';
-    const shown = this.threads.get(thread.number);
-    const number = String(thread.number);
-    const state = how.answer
-      ? el('span', { class: 'ev-answer' }, [
-          'Did anyone go? ',
-          el('button', { type: 'button', class: 't-btn', 'data-act': 'event-answer', 'data-state': 'went', 'data-n': number }, ['Went']),
-          el('button', { type: 'button', class: 't-btn', 'data-act': 'event-answer', 'data-state': 'skipped', 'data-n': number }, ['Skipped']),
-        ])
-      : this.eventPop(thread.number, 'state', el('button', { type: 'button', class: 'ev-state', 'data-act': 'event-state', 'data-n': number, 'data-state': event.state, 'aria-haspopup': 'menu', 'aria-expanded': String(this.menuOpen(thread.number, 'state')), title: EV.STATE_NOTES[event.state] }, [EV.STATE_WORDS[event.state]]));
-    return el('div', { class: 'ev-row', 'data-thread': number, ...(how.clash === undefined ? {} : { 'data-clash': String(how.clash) }), ...(how.clashEnd ? { 'data-clash-end': '' } : {}), 'aria-selected': String(this.sel === thread.number) }, [
-      el('span', { class: 'ev-time' }, [time, ...(timeSmall === '' ? [] : [el('small', {}, [timeSmall])])]),
-      el('span', { class: 'ev-main' }, [
-        el('a', { class: 'ev-title t-row-link', href: shown ? threadPath(shown) : `/threads/${number}`, 'data-thread': number }, [eventTitle(thread.title)]),
-        el('span', { class: 'ev-sub' }, [meeting ? EV.detailWords(meeting) : 'date not known yet', ...(pick === '' ? [] : [' · ', el('b', {}, [pick])])]),
-        ...(decided === '' ? [] : [el('span', { class: 'ev-decided' }, [decided])]),
+    const n = String(thread.number);
+    const open = this.eventsOpen === thread.number;
+    const bar = strip?.bars.find((one) => one.number === thread.number);
+    /** @type {Node[]} */
+    const drawn = [];
+    if (strip && bar && thread.meeting) {
+      const at = (/** @type {number} */ minutes) => ((minutes - strip.from) / (strip.to - strip.from)) * 100;
+      const mark = el('span', { 'data-state': event.state, 'data-len': bar.lengthKnown || !bar.timed ? 'known' : 'unknown' }, [EV.spanWords(thread.meeting, LOCALE)]);
+      mark.style.setProperty('left', `${at(bar.from)}%`);
+      mark.style.setProperty('width', `${at(bar.to) - at(bar.from)}%`);
+      drawn.push(el('div', { class: 'ev-hours', 'aria-hidden': 'true' }, [mark]));
+    }
+    const going = event.self || event.goers.length > 0 ? EV.goersWords(event) : '';
+    return el('article', { class: 'ev-item', 'aria-current': String(this.sel === thread.number) }, [
+      el('div', { class: 'ev-row', 'data-n': n, 'aria-selected': String(this.sel === thread.number) }, [
+        el('span', { class: 'ev-time' }, [thread.meeting === null ? 'No date' : isDay(thread.meeting.when) ? 'Any time' : EV.timeWords(thread.meeting, LOCALE)]),
+        el('div', { class: 'ev-main' }, [
+          el('button', { type: 'button', class: 'ev-title', 'data-act': 'event-open', 'data-n': n, 'aria-expanded': String(open) }, [EV.eventTitle(thread.title)]),
+          el('span', { class: 'ev-sub' }, [EV.rowWords(thread, now, LOCALE), ...(event.state !== 'going' && going !== '' ? [` · for ${going.replace(/^You/, 'you')}`] : [])]),
+        ]),
+        ...drawn,
+        el('div', { class: 'ev-next' }, this.eventNext(thread, event)),
       ]),
-      el('span', { class: 'ev-acts' }, [state, this.whoButton(thread.number, event, how.doubled ?? new Set()), el('span', { class: 't-num' }, [`#${number}`])]),
+      ...(open ? [this.eventDetails(thread, event)] : []),
     ]);
   }
 
+  /** His next step on an event coming: register and say so, say the seat came, or who is going. @param {import('./events.js').EventThread} thread @param {import('./events.js').Event} event */
+  eventNext(thread, event) {
+    const n = String(thread.number);
+    /** @param {import('./events.js').State} state @param {string} words */
+    const to = (state, words) => el('button', { type: 'button', class: 't-btn', 'data-act': 'event-to', 'data-n': n, 'data-state': state }, [words]);
+    if (event.state === 'found') {
+      return [...(event.link ? [el('a', { class: 't-btn t-btn-primary', href: event.link, target: '_blank', rel: 'noopener' }, ['Register ↗'])] : []), to('applied', 'I applied')];
+    }
+    if (event.state === 'applied' || event.state === 'waitlist') return [el('span', { class: 'ev-wait' }, [event.state === 'waitlist' ? 'On the waitlist' : 'Waiting for a seat']), to('going', 'Got it')];
+    const names = [...(event.self ? ['You'] : []), ...event.goers.map((goer) => goer.name?.trim() || 'Someone')];
+    return [el('b', { class: 'ev-going' }, [names.length === 0 ? 'Seat held, nobody yet' : names.length === 1 && !event.self ? `${names[0]} is going` : names.length === 1 ? 'You’re going' : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are going`])];
+  }
+
   /**
-   * Who goes, as a picker's button: faces (his photo, then each person's, a ring on one down for two at once) and
-   * their names, or "Nobody yet".
-   * @param {number} number @param {import('./events.js').Event} event @param {Set<string>} doubled
+   * An event's details: why to go and the catch, as its thread says; who goes, a tap each for him and whoever has gone
+   * to one before, and the picker for anyone else; its thread, its state's picker, and Skip it.
+   * @param {import('./events.js').EventThread} thread @param {import('./events.js').Event} event
    */
-  whoButton(number, event, doubled) {
-    const none = !event.self && event.goers.length === 0;
-    /** @type {Node[]} */
-    const faces = [];
-    if (event.self) faces.push(this.myFace(doubled.has('self')));
-    for (const goer of event.goers) faces.push(goerFace(goer, doubled.has(`p${goer.number}`)));
-    return this.eventPop(
-      number,
-      'who',
-      el('button', { type: 'button', class: 'ev-who', 'data-act': 'event-who', 'data-n': String(number), 'data-none': String(none), 'aria-haspopup': 'dialog', 'aria-expanded': String(this.menuOpen(number, 'who')), title: 'Who goes' }, [
-        ...(none ? [] : [el('span', { class: 'ev-faces' }, faces.slice(0, 4))]),
-        el('span', {}, [EV.goersWords(event)]),
+  eventDetails(thread, event) {
+    const n = String(thread.number);
+    const held = this.threads.get(thread.number);
+    const { why, catch: snag } = EV.reasonsOf(held?.body ?? '');
+    /** @param {string} title @param {string | null} words */
+    const said = (title, words) => (words === null ? [] : [el('div', {}, [el('h3', {}, [title]), el('p', {}, [words])])]);
+    /** @type {Map<number, string>} */
+    const us = new Map();
+    for (const one of this.eventThreads()) for (const goer of one.event?.goers ?? []) if (goer.number !== undefined) us.set(goer.number, goer.name?.trim() || 'Someone');
+    /** @param {string} words @param {boolean} on @param {number | null} person */
+    const chip = (words, on, person) =>
+      el('button', { type: 'button', class: 'ev-filter', 'data-act': 'event-flip', 'data-n': n, ...(person === null ? {} : { 'data-person': String(person) }), 'aria-pressed': String(on) }, [words]);
+    return el('div', { class: 'ev-more' }, [
+      ...(why === null && snag === null ? [] : [el('div', { class: 'ev-why' }, [...said('Why go', why), ...said('The catch', snag)])]),
+      el('div', { class: 'ev-who-row' }, [
+        el('span', { class: 'ev-label' }, ['Who goes']),
+        chip('You', event.self, null),
+        ...[...us].sort(([a], [b]) => a - b).slice(0, 5).map(([number, name]) => chip(name, event.goers.some((goer) => goer.number === number), number)),
+        this.eventPop(thread.number, 'who', el('button', { type: 'button', class: 't-btn t-btn-quiet', 'data-act': 'event-who', 'data-n': n, 'aria-haspopup': 'dialog', 'aria-expanded': String(this.menuOpen(thread.number, 'who')) }, ['Someone else'])),
+        el('span', { class: 't-grow' }),
+        el('a', { class: 't-btn t-btn-quiet t-row-link', href: held ? threadPath(held) : `/threads/${n}`, 'data-thread': n }, [`Open #${n}`]),
+        this.stateButton(thread.number, 'Change'),
+        el('button', { type: 'button', class: 't-btn', 'data-act': 'event-to', 'data-n': n, 'data-state': 'skipped' }, ['Skip it']),
       ]),
-    );
+    ]);
+  }
+
+  /** The state's picker under a button that says `words`. @param {number} number @param {string} words */
+  stateButton(number, words) {
+    return this.eventPop(number, 'state', el('button', { type: 'button', class: 't-btn', 'data-act': 'event-state', 'data-n': String(number), 'aria-haspopup': 'menu', 'aria-expanded': String(this.menuOpen(number, 'state')) }, [words]));
+  }
+
+  /**
+   * An event over, or called off: its day, its title opening the thread, and what came of it or why not; one nobody
+   * answered asks whether anyone went.
+   * @param {import('./events.js').EventThread} thread @param {boolean} ask
+   */
+  eventPastRow(thread, ask) {
+    const n = String(thread.number);
+    const held = this.threads.get(thread.number);
+    const event = /** @type {import('./events.js').Event} */ (thread.event);
+    const note = event.state === 'went' ? decidedLine(thread.summary ?? null) : ask ? (thread.meeting?.where ?? '') : (held?.dropReason ?? '');
+    return el('div', { class: 'ev-past', 'data-quiet': String(!ask && event.state !== 'went'), 'aria-selected': String(this.sel === thread.number) }, [
+      el('span', { class: 'ev-time' }, [thread.meeting ? EV.dayWords(partsOf(thread.meeting.when, HIS_ZONE).day, Date.now(), LOCALE) : 'No date']),
+      el('div', { class: 'ev-main' }, [
+        el('a', { class: 'ev-title t-row-link', href: held ? threadPath(held) : `/threads/${n}`, 'data-thread': n }, [EV.eventTitle(thread.title)]),
+        ...(note === '' ? [] : [el('span', { class: 'ev-sub' }, [note])]),
+      ]),
+      el('div', { class: 'ev-next' }, [
+        ...(ask
+          ? [
+              el('button', { type: 'button', class: 't-btn', 'data-act': 'event-answer', 'data-state': 'went', 'data-n': n }, ['Went']),
+              el('button', { type: 'button', class: 't-btn', 'data-act': 'event-answer', 'data-state': 'skipped', 'data-n': n }, ['Skipped']),
+            ]
+          : []),
+      ]),
+    ]);
   }
 
   /** His own face, from his photo, or his initial, ringed when he is down for two at once. @param {boolean} double */
@@ -3390,6 +3421,8 @@ class Threads {
     if (this.menuOpen(number, kind)) this.eventMenu = null;
     else {
       const event = this.threads.get(number)?.event ?? null;
+      // In the room the pickers sit in an event's details, so S and G open those first.
+      if (this.route.view === 'events') this.eventsOpen = number;
       this.eventMenu = { number, kind, self: event?.self ?? false, chosen: (event?.goers ?? []).flatMap((goer) => (typeof goer.number === 'number' ? [goer.number] : [])), named: [], up: false };
     }
     this.keepScroll = true;
@@ -3456,11 +3489,30 @@ class Threads {
     void this.changeEvent(number, { state, self: event?.self ?? false, goers });
   }
 
+  /** Opens an event's details in the room, or closes them when they are open. @param {number} number */
+  openEvent(number) {
+    this.eventsOpen = this.eventsOpen === number ? null : number;
+    this.eventMenu = null;
+    this.sel = number;
+    this.keepScroll = true;
+    this.render();
+    focusIn(this.main, `[data-act="event-open"][data-n="${number}"]`);
+  }
+
+  /** Takes him (null) or one of us off an event, or puts them on it, its state kept. @param {number} number @param {number | null} person */
+  flipGoer(number, person) {
+    const event = this.threads.get(number)?.event ?? null;
+    if (event === null) return;
+    const goers = event.goers.flatMap((goer) => (typeof goer.number === 'number' ? [goer.number] : []));
+    if (person === null) void this.changeEvent(number, { state: event.state, self: !event.self, goers });
+    else void this.changeEvent(number, { state: event.state, self: event.self, goers: goers.includes(person) ? goers.filter((one) => one !== person) : [...goers, person] });
+  }
+
   /**
    * Sets a thread's event whole, or clears it, with Undo; the thread's status never moves. The room's picks are read
    * again when a thread starts or stops being an event, since the threads in Events with no state change with it.
    * @param {number} number
-   * @param {{ state: import('./events.js').State, self: boolean, goers: (number | { name: string })[] } | null} next
+   * @param {{ state: import('./events.js').State, self: boolean, goers: (number | { name: string })[], link?: string | null, closes?: string | null } | null} next
    * @param {boolean} [undoable]
    */
   async changeEvent(number, next, undoable = true) {
@@ -3481,7 +3533,7 @@ class Threads {
     if (was === null || next === null) void this.loadEvents();
     if (!undoable) return;
     const words = EV.eventEventWords('event-set', { from: eventSide(was), to: eventSide(saved.event ?? null) }) ?? 'set the event';
-    const back = was === null ? null : { state: was.state, self: was.self, goers: was.goers.flatMap((goer) => (typeof goer.number === 'number' ? [goer.number] : [])) };
+    const back = was === null ? null : { state: was.state, self: was.self, goers: was.goers.flatMap((goer) => (typeof goer.number === 'number' ? [goer.number] : [])), link: was.link ?? null, closes: was.closes ?? null };
     this.say(`#${number}: ${words}`, () => this.changeEvent(number, back, false));
   }
 
@@ -3499,7 +3551,7 @@ class Threads {
     const lines = [pick === '' ? '' : `${pick} in Events`];
     if (day !== undefined) {
       const group = EV.clashes(day).find((numbers) => numbers.includes(thread.number));
-      if (group !== undefined) lines.push(`clashes with ${group.filter((n) => n !== thread.number).map((n) => eventTitle(this.threads.get(n)?.title ?? null)).join(', ')}`);
+      if (group !== undefined) lines.push(`clashes with ${group.filter((n) => n !== thread.number).map((n) => EV.eventTitle(this.threads.get(n)?.title ?? null)).join(', ')}`);
       for (const booking of EV.doubleBooked(day)) if (booking.events.includes(thread.number)) lines.push(EV.doubleWords(booking));
     }
     const line = lines.filter((part) => part !== '').join(' · ');
@@ -9737,11 +9789,10 @@ class Threads {
       this.render();
       if (target.closest('.ev-scrim')) return;
     }
-    // An event's row holds pickers, so it isn't a link: a click on it anywhere but its controls opens its thread.
+    // An event's row holds its next step, so it isn't a link: a click on it anywhere but its controls opens its details.
     const eventRow = target.closest('.ev-row');
-    if (eventRow instanceof HTMLElement && !target.closest('button, input, form, label, .ev-pop') && !wantsNewTab(event)) {
-      this.from = 'events';
-      this.openThread(Number(eventRow.dataset.thread));
+    if (eventRow instanceof HTMLElement && !target.closest('button, a, input, form, label') && !wantsNewTab(event)) {
+      this.openEvent(Number(eventRow.dataset.n));
       return;
     }
     // A row under Due holds buttons, so it isn't a link: a click on it anywhere but its controls opens its thread.
@@ -9913,18 +9964,40 @@ class Threads {
         this.keepScroll = true;
         this.render();
         break;
-      case 'events-past':
-        this.eventsPastOpen = !this.eventsPastOpen;
+      case 'events-tab':
+        this.eventsTab = button.dataset.tab === 'past' ? 'past' : 'upcoming';
+        this.eventsOpen = null;
         this.keepScroll = true;
         this.render();
+        focusIn(this.main, `[data-act="events-tab"][data-tab="${this.eventsTab}"]`);
         break;
-      case 'event-bar': {
-        // A bar is its row drawn on the hours: it selects the row, which the redraw scrolls to.
-        this.sel = Number(button.dataset.n);
+      case 'events-filter': {
+        const which = button.dataset.filter;
+        this.eventsFilter = which === 'apply' || which === 'in' ? which : 'all';
+        this.eventsDay = null;
         this.keepScroll = true;
         this.render();
+        focusIn(this.main, `[data-act="events-filter"][data-filter="${this.eventsFilter}"]`);
         break;
       }
+      case 'events-day': {
+        const day = button.dataset.day ?? null;
+        this.eventsDay = this.eventsDay === day ? null : day;
+        this.eventsFilter = 'all';
+        this.keepScroll = true;
+        this.render();
+        focusIn(this.main, `[data-act="events-day"][data-day="${day}"]`);
+        break;
+      }
+      case 'event-open':
+        this.openEvent(Number(button.dataset.n));
+        break;
+      case 'event-to':
+        this.pickState(Number(button.dataset.n), button.dataset.state ?? '');
+        break;
+      case 'event-flip':
+        this.flipGoer(Number(button.dataset.n), button.dataset.person === undefined ? null : Number(button.dataset.person));
+        break;
       case 'remind-done':
       case 'remind-later': {
         const which = this.threads.get(Number(button.dataset.threadAct));

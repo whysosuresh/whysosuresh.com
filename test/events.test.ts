@@ -93,6 +93,8 @@ interface Facet {
   state: string;
   self: boolean;
   goers: Goer[];
+  link: string | null;
+  closes: string | null;
 }
 
 interface Thread {
@@ -128,7 +130,7 @@ describe("setting an event", () => {
     expect(before.event).toBeNull();
     await tick();
     const set = await setEvent(n, { state: "applied", self: true, goers: [kiran] }, "sync");
-    expect(set.event).toEqual({ state: "applied", self: true, goers: [{ number: kiran, name: "Kiran", photo: null }] });
+    expect(set.event).toEqual({ state: "applied", self: true, goers: [{ number: kiran, name: "Kiran", photo: null }], link: null, closes: null });
     expect([set.status, set.movedAt]).toEqual([before.status, before.movedAt]);
     expect(set.activityAt > before.activityAt).toBe(true);
     const tab = await answer<{ threads: Thread[] }>(await call("/threads?tab=look"));
@@ -145,7 +147,7 @@ describe("setting an event", () => {
     await setEvent(n, { state: "found", self: false, goers: [kiran, asha, dev] });
     expect((await shown(n)).thread.event?.goers.map((goer) => goer.name)).toEqual(["asha", "Dev", "Kiran"]);
     const after = await setEvent(n, { state: "going", self: true, goers: [dev] });
-    expect(after.event).toEqual({ state: "going", self: true, goers: [{ number: dev, name: "Dev", photo: null }] });
+    expect(after.event).toEqual({ state: "going", self: true, goers: [{ number: dev, name: "Dev", photo: null }], link: null, closes: null });
     expect(await count("SELECT COUNT(*) AS n FROM event_goers")).toBe(1);
     // A goer is never invited: nothing opens the thread for them.
     expect(await count("SELECT COUNT(*) AS n FROM members")).toBe(0);
@@ -192,10 +194,31 @@ describe("setting an event", () => {
     await setEvent(n, CLEAR);
     const lines = (await shown(n)).events.filter((event) => event.type === "event-set");
     expect(lines.map((event) => [event.actor, event.data])).toEqual([
-      ["sync", { from: null, to: { state: "found", self: false, goers: [] } }],
-      ["owner", { from: { state: "found", self: false, goers: [] }, to: { state: "going", self: true, goers: [{ person: kiran, name: "Kiran" }] } }],
-      ["owner", { from: { state: "going", self: true, goers: [{ person: kiran, name: "Kiran" }] }, to: null }],
+      ["sync", { from: null, to: { state: "found", self: false, goers: [], link: null, closes: null } }],
+      ["owner", { from: { state: "found", self: false, goers: [], link: null, closes: null }, to: { state: "going", self: true, goers: [{ person: kiran, name: "Kiran" }], link: null, closes: null } }],
+      ["owner", { from: { state: "going", self: true, goers: [{ person: kiran, name: "Kiran" }], link: null, closes: null }, to: null }],
     ]);
+  });
+
+  it("keeps where he registers and its last day until a write names them, takes one off with null, and clears both with it", async () => {
+    const n = await thread();
+    const link = "https://example.com/register?from=1";
+    const set = await setEvent(n, { state: "found", self: false, goers: [], link, closes: "2026-12-23" }, "sync");
+    expect([set.event?.link, set.event?.closes]).toEqual([link, "2026-12-23"]);
+    // A page that knows nothing of them, as one open since before they came, leaves them.
+    const applied = await setEvent(n, { state: "applied", self: true, goers: [] });
+    expect([applied.event?.state, applied.event?.link, applied.event?.closes]).toEqual(["applied", link, "2026-12-23"]);
+    const open = await setEvent(n, { state: "applied", self: true, goers: [], closes: null }, "sync");
+    expect([open.event?.link, open.event?.closes]).toEqual([link, null]);
+    const lines = (await shown(n)).events.filter((event) => event.type === "event-set").map((event) => (event.data as { to: { link: unknown; closes: unknown } }).to);
+    expect(lines.map((to) => [to.link, to.closes])).toEqual([
+      [link, "2026-12-23"],
+      [link, "2026-12-23"],
+      [link, null],
+    ]);
+    await setEvent(n, CLEAR);
+    const again = await setEvent(n, { state: "found", self: false, goers: [] }, "sync");
+    expect([again.event?.link, again.event?.closes]).toEqual([null, null]);
   });
 
   it("refuses every malformed call and writes nothing", async () => {
@@ -215,6 +238,15 @@ describe("setting an event", () => {
       { state: null, self: true, goers: [] },
       { state: null, self: false, goers: [4] },
       { state: "going", self: true, goers: [], extra: 1 },
+      { state: "found", self: false, goers: [], link: "http://example.com/register" },
+      { state: "found", self: false, goers: [], link: "javascript:alert(1)" },
+      { state: "found", self: false, goers: [], link: "https://me:secret@example.com/" },
+      { state: "found", self: false, goers: [], link: `https://example.com/${"x".repeat(1000)}` },
+      { state: "found", self: false, goers: [], link: 4 },
+      { state: "found", self: false, goers: [], closes: "2026-02-30" },
+      { state: "found", self: false, goers: [], closes: "2026-12-23T10:00:00+05:30" },
+      { state: null, self: false, goers: [], link: null },
+      { state: null, self: false, goers: [], closes: "2026-12-23" },
     ];
     for (const body of bad) expect([body, await reasonOf(await call(`/threads/${n}/event`, { body }))]).toEqual([body, [400, "event"]]);
     expect(await count("SELECT COUNT(*) AS n FROM events")).toBe(events);

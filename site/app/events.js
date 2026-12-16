@@ -16,11 +16,11 @@ import { dayKey, isDay, lengthWords, startOf } from './meetings.js';
 /**
  * @typedef {'found' | 'applied' | 'waitlist' | 'going' | 'skipped' | 'went'} State
  * @typedef {{ number?: number, name: string | null, photo?: string | null }} Goer
- * @typedef {{ state: State, self: boolean, goers: Goer[] }} Event
+ * @typedef {{ state: State, self: boolean, goers: Goer[], link?: string | null, closes?: string | null }} Event
  * @typedef {{ when: string, minutes: number | null, where: string | null }} When
  * @typedef {{ number: number, title: string | null, status: string, summary?: string | null, meeting: When | null, event: Event | null, rank?: number | null }} EventThread
  * @typedef {{ key: string, events: EventThread[] }} Day
- * @typedef {{ days: Day[], undated: EventThread[], past: EventThread[], unanswered: EventThread[] }} Layout
+ * @typedef {{ days: Day[], undated: EventThread[], off: EventThread[], past: EventThread[], unanswered: EventThread[] }} Layout
  * @typedef {{ self: true } | { number: number, name: string | null }} Who
  * @typedef {{ who: Who, events: number[] }} DoubleBooking
  * @typedef {{ number: number, lane: number, from: number, to: number, state: State, timed: boolean, lengthKnown: boolean }} Bar
@@ -77,6 +77,11 @@ export function isLive(state) {
   return LIVE.has(state);
 }
 
+/** Whether an event is still on: its state is, and its thread isn't done or dropped. @param {EventThread} thread */
+export function isOn(thread) {
+  return thread.event !== null && isLive(thread.event.state) && thread.status !== 'done' && thread.status !== 'dropped';
+}
+
 /** When an event begins, as a moment, for sorting and lanes; a day with no time from its start in his zone. @param {When} meeting */
 function startAt(meeting) {
   return startOf(meeting.when, ZONE);
@@ -119,7 +124,8 @@ function byStart(a, b) {
 
 /**
  * The room's layout at a moment: the days coming in his zone, soonest first, each with its events by start, then by
- * rank; the events with no date yet, by rank; the past ones of the last `PAST_DAYS`, newest first; and of those, the
+ * rank; the events with no date yet, by rank; the ones coming or undated that are off (skipped, or on a thread done or
+ * dropped), which no day shows; the past ones of the last `PAST_DAYS`, newest first; and of those, the
  * ones nobody answered (still not applied, applied, waitlisted or going), which ask "Did anyone go?". A thread that
  * isn't an event is left out.
  * @param {readonly EventThread[]} threads @param {number} now
@@ -133,17 +139,23 @@ export function layout(threads, now) {
   /** @type {EventThread[]} */
   const undated = [];
   /** @type {EventThread[]} */
+  const off = [];
+  /** @type {EventThread[]} */
   const past = [];
   for (const thread of threads) {
     if (thread.event === null) continue;
     const meeting = thread.meeting;
     if (meeting === null) {
-      undated.push(thread);
+      (isOn(thread) ? undated : off).push(thread);
       continue;
     }
     const key = dayKey(meeting.when, ZONE);
     if (isOver(meeting, now)) {
       if (key >= oldest) past.push(thread);
+      continue;
+    }
+    if (!isOn(thread)) {
+      off.push(thread);
       continue;
     }
     // An event that began before today and runs on is shown under today.
@@ -155,6 +167,7 @@ export function layout(threads, now) {
   return {
     days: [...days.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, events]) => ({ key, events: events.sort(byStart) })),
     undated: undated.sort(byRank),
+    off: off.sort(byStart),
     past,
     unanswered: past.filter((thread) => thread.event !== null && isLive(thread.event.state)),
   };
@@ -308,6 +321,134 @@ export function needs(room) {
   return { apply: coming.filter(toApply).length, answer: room.unanswered.filter(toAnswer).length };
 }
 
+/**
+ * An event's title as its row says it: "Event:" and the date its day already says are left off.
+ * @param {string | null} title
+ */
+export function eventTitle(title) {
+  const words = (title ?? '').replace(/^Event:\s*/i, '').replace(/\s+·\s+[^·]*$/, '').trim();
+  return words === '' ? 'Untitled' : words;
+}
+
+/**
+ * An event's name inside a sentence: its title up to a bracket, a comma, a colon or who it is held with, without the
+ * month and "Meetup" at its end ("Infra Users x Cloud Club December Meetup" is "Infra Users"). The
+ * whole title when that leaves too little to know it by.
+ * @param {string | null} title
+ */
+export function shortTitle(title) {
+  const whole = eventTitle(title);
+  const head = (whole.split(/\s*\(|,\s|:\s|\s+x\s+/)[0] ?? '').replace(/(?:\s+(?:January|February|March|April|May|June|July|August|September|October|November|December))?\s+Meet-?up$/i, '').trim();
+  return head.length < 4 ? whole : head;
+}
+
+/** "A", "A and B", "A, B and C". @param {string[]} names */
+function listed(names) {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * A clash said as a plan: how many overlap, who takes which, who is down for two at once, and which have nobody:
+ * "4 at the same time. You take Agents Day. Kiran takes Testing Club. Nobody yet for Infra Users."
+ * @param {Day} day @param {number[]} group the clash, by thread number
+ */
+export function planWords(day, group) {
+  const events = day.events.filter((thread) => group.includes(thread.number));
+  /** @type {Map<string, { who: Who, names: string[] }>} */
+  const takes = new Map();
+  for (const thread of events) {
+    for (const who of whoGoes(/** @type {Event} */ (thread.event))) {
+      const entry = takes.get(whoKey(who)) ?? { who, names: [] };
+      entry.names.push(shortTitle(thread.title));
+      takes.set(whoKey(who), entry);
+    }
+  }
+  const booked = new Map(doubleBooked({ ...day, events }).map((one) => [whoKey(one.who), one.events]));
+  const parts = [`${group.length} at the same time.`];
+  for (const [key, { who, names }] of [...takes].sort(([a], [b]) => (a === 'self' ? -1 : b === 'self' ? 1 : a.localeCompare(b, 'en', { numeric: true })))) {
+    const name = 'self' in who ? 'You' : who.name?.trim() || 'Someone';
+    const twice = booked.get(key);
+    if (twice === undefined) parts.push(`${name} ${'self' in who ? 'take' : 'takes'} ${listed(names)}.`);
+    else parts.push(`${name} ${'self' in who ? 'are' : 'is'} down for ${listed(events.filter((thread) => twice.includes(thread.number)).map((thread) => shortTitle(thread.title)))} at once.`);
+  }
+  const nobody = events.filter((thread) => thread.event !== null && !thread.event.self && thread.event.goers.length === 0);
+  if (nobody.length > 0) parts.push(`Nobody yet for ${listed(nobody.map((thread) => shortTitle(thread.title)))}.`);
+  return parts.join(' ');
+}
+
+/** How many days the strip above the list shows, today first. */
+export const STRIP_DAYS = 14;
+
+/**
+ * The days ahead as the strip shows them, today first, each with its events still on. @param {Layout} room
+ * @param {number} now @returns {Day[]}
+ */
+export function ahead(room, now) {
+  const today = todayIn(now);
+  return Array.from({ length: STRIP_DAYS }, (_, i) => {
+    const key = addDays(today, i);
+    return { key, events: room.days.find((day) => day.key === key)?.events ?? [] };
+  });
+}
+
+/**
+ * The line at the room's head: what is next, then what needs him. "Next: Agents Day, Sat 19 Dec, 9:30 am. 4 to apply for.
+ * 1 waiting for a seat. 1 to answer."
+ * @param {Layout} room @param {number} now @param {Locale} locale
+ */
+export function headline(room, now, locale) {
+  const next = room.days[0]?.events[0];
+  const { apply, answer } = needs(room);
+  const waiting = [...room.days.flatMap((day) => day.events), ...room.undated].filter((thread) => thread.event?.state === 'applied' || thread.event?.state === 'waitlist').length;
+  const when = next?.meeting ? `, ${dayName(room.days[0]?.key ?? '', now, locale)}${isDay(next.meeting.when) ? '' : `, ${timeWords(next.meeting, locale)}`}` : '';
+  return [
+    next === undefined ? 'Nothing coming up.' : `Next: ${shortTitle(next.title)}${when}.`,
+    apply > 0 ? `${apply} to apply for.` : '',
+    waiting > 0 ? `${waiting} waiting for a seat.` : '',
+    answer > 0 ? `${answer} to answer.` : '',
+  ]
+    .filter((part) => part !== '')
+    .join(' ');
+}
+
+/** "9:00 to 1:00", "10:30, no end given": an event's hours on its bar. @param {When} meeting @param {Locale} locale */
+export function spanWords(meeting, locale) {
+  if (isDay(meeting.when)) return 'Any time';
+  const bare = (/** @type {number} */ at) => new Intl.DateTimeFormat(locale, { timeZone: ZONE, hour: 'numeric', minute: '2-digit', hour12: true }).format(new Date(at)).replace(/\s*[ap]\.?m\.?$/i, '');
+  const from = Date.parse(meeting.when);
+  return meeting.minutes === null ? `${bare(from)}, no end` : `${bare(from)} to ${bare(from + meeting.minutes * MINUTE)}`;
+}
+
+/**
+ * The line under an event's title: where, how long, and what registration says while he hasn't applied: "applications
+ * close Wed 23 Dec", "closes today", "closed Mon 14 Dec". @param {EventThread} thread @param {number} now @param {Locale} locale
+ */
+export function rowWords(thread, now, locale) {
+  const meeting = thread.meeting;
+  const parts = meeting === null ? ['date not known yet'] : [meeting.where ?? '', isDay(meeting.when) ? '' : meeting.minutes === null ? 'no end given' : lengthWords(meeting.minutes)];
+  const closes = thread.event?.state === 'found' ? (thread.event.closes ?? null) : null;
+  if (closes !== null) {
+    const today = todayIn(now);
+    parts.push(closes < today ? `registration closed ${dayWords(closes, now, locale)}` : closes === today ? 'registration closes today' : `registration closes ${dayWords(closes, now, locale)}`);
+  }
+  return parts.filter((part) => part !== '').join(' · ');
+}
+
+/**
+ * Why an event is worth going to and its catch, from its thread's words as the sync writes them ("Why it ranks here:
+ * … Its catch: …"); its first paragraph as the why when they are written another way, null for what isn't said.
+ * @param {string} body @returns {{ why: string | null, catch: string | null }}
+ */
+export function reasonsOf(body) {
+  const said = /Why it ranks[^:\n]*:\s*([\s\S]*?)(?:\s*Its catch:\s*([\s\S]*?))?(?:\n\s*\n|$)/.exec(body);
+  const capital = (/** @type {string | undefined} */ words) => {
+    const text = (words ?? '').trim();
+    return text === '' ? null : text.charAt(0).toUpperCase() + text.slice(1);
+  };
+  if (said !== null) return { why: capital(said[1]), catch: capital(said[2]) };
+  return { why: capital(body.split(/\n\s*\n/)[0]), catch: null };
+}
+
 /** "1 event", "5 events". @param {number} n @param {string} one @param {string} [many] */
 function count(n, one, many = `${one}s`) {
   return `${n} ${n === 1 ? one : many}`;
@@ -379,16 +520,6 @@ export function timeWords(meeting, locale) {
   return new Intl.DateTimeFormat(locale, { timeZone: ZONE, hour: 'numeric', minute: '2-digit' }).format(new Date(meeting.when));
 }
 
-/**
- * The line under an event's time: its length (or "length not known") and where; a day with no time "may clash",
- * because it may be at any hour.
- * @param {When} meeting
- */
-export function detailWords(meeting) {
-  const length = isDay(meeting.when) ? 'may clash' : meeting.minutes === null ? 'length not known' : lengthWords(meeting.minutes);
-  return [length, meeting.where ?? ''].filter((part) => part !== '').join(' · ');
-}
-
 /** "Pick 2", an event's place in his Events collection; never "#2", which names a thread. @param {number | null | undefined} rank */
 export function rankWords(rank) {
   return rank === null || rank === undefined ? '' : `Pick ${rank}`;
@@ -423,7 +554,8 @@ function sideWords(value) {
       .map((goer) => ({ name: typeof goer === 'object' && goer !== null && typeof goer.name === 'string' ? goer.name : null }))
       .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '', 'en', { sensitivity: 'base' })),
   };
-  return { state: STATE_WORDS[side.state], who: goersWords(event) };
+  const text = (/** @type {unknown} */ value) => (typeof value === 'string' ? value : null);
+  return { state: STATE_WORDS[side.state], who: goersWords(event), link: text(side.link), closes: text(side.closes) };
 }
 
 /**
@@ -442,6 +574,8 @@ export function eventEventWords(type, data) {
   const parts = [];
   if (from.state !== to.state) parts.push(`marked the event ${from.state} → ${to.state}`);
   if (from.who !== to.who) parts.push(`${parts.length === 0 ? 'set who goes to the event' : 'who goes'}: ${to.who}`);
+  if (from.link !== to.link) parts.push(to.link === null ? 'took off its registration link' : 'set its registration link');
+  if (from.closes !== to.closes) parts.push(to.closes === null ? 'took off when registration closes' : `set when registration closes: ${to.closes}`);
   return parts.length === 0 ? `set the event: ${to.state}` : parts.join('; ');
 }
 

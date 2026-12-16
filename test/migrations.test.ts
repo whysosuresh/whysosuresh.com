@@ -303,6 +303,8 @@ describe("0007, the inbox retired a deploy later", () => {
           remind_every: _every,
           event_state: _eventState,
           event_self: _eventSelf,
+          event_link: _eventLink,
+          event_closes: _eventCloses,
           ...rest
         }) => rest,
       ),

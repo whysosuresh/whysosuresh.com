@@ -6,26 +6,36 @@
 // no time may be at any hour; skipped and went never clash. One person (him or one of us) down for two overlapping
 // events is a double booking. The strip puts overlapping events in lanes and spans the day's hours, at least four. What
 // needs him is coming events not applied to and past ones unanswered, on threads still open; the head's line, Today's
-// line, a day's header, an event's time and details, the pick, who goes and each history line read as he says them.
+// line, a day's header, an event's time, the pick, who goes and each history line read as he says them.
+// An event called off or on a closed thread sits apart from the days. The room's own words: its head, the strip of days,
+// a clash said as who takes which, a row's line with when registration closes, its hours, and why to go and the catch.
 // The same moment reads the same on a machine in Los Angeles.
 
 import { afterEach, describe, expect, it } from "vitest";
 import {
   EVENT_MINUTES,
+  STRIP_DAYS,
   STATES,
+  ahead,
   clashes,
   dayHead,
-  detailWords,
   doubleBooked,
   doubleWords,
   eventEventWords,
+  eventTitle,
   glance,
   goersWords,
   goingMyself,
+  headline,
   isState,
   layout,
   needs,
+  planWords,
   rankWords,
+  reasonsOf,
+  rowWords,
+  shortTitle,
+  spanWords,
   strip,
   timeWords,
   todayLine,
@@ -219,8 +229,85 @@ describe("what needs him", () => {
   });
 });
 
+describe("the room's own words", () => {
+  const named = (title: string, one: EventThread): EventThread => ({ ...one, title });
+
+  it("keeps an event called off, or on a closed thread, out of the days and the undated, whatever its date", () => {
+    const room = layout([...saturday(), ev("2026-12-12 10:00", "skipped", { number: 1 }), ev("2026-12-14", "found", { number: 2, status: "dropped" }), ev(null, "skipped", { number: 3 })], NOW);
+    expect(room.days.map((day) => [day.key, day.events.map((one) => one.number)])).toEqual([["2026-12-12", [138, 139, 134, 141]]]);
+    expect([room.undated, room.off.map((one) => one.number).sort()]).toEqual([[], [1, 2, 3]]);
+  });
+
+  it("says a title without its prefix and date, and short inside a sentence, whole when too little is left", () => {
+    expect(["Event: Agents day · Sat 12 Dec", "event: Talks", null, "Event: "].map(eventTitle)).toEqual(["Agents day", "Talks", "Untitled", "Untitled"]);
+    expect(["Event: Infra Users x Cloud Club December Meetup", "Event: Testing Club Meetup (TC) · Sat", "Event: Night out: a founders' mixer", "Event: A x B"].map(shortTitle)).toEqual([
+      "Infra Users",
+      "Testing Club",
+      "Night out",
+      "A x B",
+    ]);
+  });
+
+  it("says a clash as a plan: who takes which, who is down for two at once, and what has nobody", () => {
+    const plan = (events: EventThread[]): string | null => {
+      const day = layout(events, NOW).days[0];
+      const group = day === undefined ? undefined : clashes(day)[0];
+      return day === undefined || group === undefined ? null : planWords(day, group);
+    };
+    expect(
+      plan([
+        named("Event: Agents day", ev("2026-12-12 09:00", "going", { self: true })),
+        named("Event: Testing club", ev("2026-12-12 09:30", "applied", { goers: [4] })),
+        named("Event: Infra users", ev("2026-12-12 10:00", "found")),
+        named("Event: Night out", ev("2026-12-12 10:30", "found")),
+      ]),
+    ).toBe("4 at the same time. You take Agents day. Kiran takes Testing club. Nobody yet for Infra users and Night out.");
+    expect(plan([named("Event: Agents day", ev("2026-12-12 09:00", "going", { self: true, goers: [4] })), named("Event: Testing club", ev("2026-12-12 09:30", "found", { self: true, goers: [4] }))])).toBe(
+      "2 at the same time. You are down for Agents day and Testing club at once. Kiran is down for Agents day and Testing club at once.",
+    );
+  });
+
+  it("heads the room with what is next and what needs him, and says when nothing is coming", () => {
+    expect(headline(layout([...saturday(), ev("2026-12-13 10:00", "waitlist"), ev("2026-12-08 18:00", "going")], NOW), NOW, IN)).toBe("Next: Event 138, Sat 12 Dec, 9:00 am. 3 to apply for. 1 waiting for a seat. 1 to answer.");
+    expect(headline(layout([ev("2026-12-12", "going", { number: 5 })], NOW), NOW, IN)).toBe("Next: Event 5, Sat 12 Dec.");
+    expect(headline(layout([], NOW), NOW, IN)).toBe("Nothing coming up.");
+  });
+
+  it("strips the two weeks ahead, today first, each day with its events", () => {
+    const days = ahead(layout(saturday(), NOW), NOW);
+    expect([days.length, days[0]?.key, days[STRIP_DAYS - 1]?.key]).toEqual([14, "2026-12-10", "2026-12-23"]);
+    expect(days.filter((day) => day.events.length > 0).map((day) => [day.key, day.events.length])).toEqual([["2026-12-12", 4]]);
+  });
+
+  it("says a row's where, length and when registration closes, the last only while he hasn't applied", () => {
+    const row = (state: State, closes: string | null, where: string | null = "T-Hub"): string => {
+      const one = ev("2026-12-20 09:00", state, { minutes: 90 });
+      return rowWords({ ...one, meeting: one.meeting && { ...one.meeting, where }, event: one.event && { ...one.event, closes } }, NOW, IN);
+    };
+    expect(row("found", null)).toBe("T-Hub · 1 hr 30 min");
+    expect(row("found", "2026-12-12")).toBe("T-Hub · 1 hr 30 min · registration closes Sat 12 Dec");
+    expect(row("found", "2026-12-10", null)).toBe("1 hr 30 min · registration closes today");
+    expect(row("found", "2026-12-07", null)).toBe("1 hr 30 min · registration closed Mon 7 Dec");
+    expect(row("applied", "2026-12-12")).toBe("T-Hub · 1 hr 30 min");
+    expect(rowWords(ev("2026-12-20 09:00", "found"), NOW, IN)).toBe("no end given");
+    expect(rowWords(ev(null, "found"), NOW, IN)).toBe("date not known yet");
+  });
+
+  it("says an event's hours on its bar", () => {
+    const at = (when: string, minutes: number | null) => spanWords({ when, minutes, where: null }, IN);
+    expect([at("2026-12-12T03:30:00.000Z", 240), at("2026-12-12T05:00:00.000Z", null), at("2026-12-12", null)]).toEqual(["9:00 to 1:00", "10:30, no end", "Any time"]);
+  });
+
+  it("reads why to go and the catch from the sync's words, and the first paragraph when they are written another way", () => {
+    expect(reasonsOf("Saturday, 9 am.\n\nWhy it ranks here: platform people in one room. Its catch: seats are limited.\n\nMore.")).toEqual({ why: "Platform people in one room.", catch: "Seats are limited." });
+    expect(reasonsOf("Why it ranks first: it is close.")).toEqual({ why: "It is close.", catch: null });
+    expect(reasonsOf("Found by the search.\n\nMore.")).toEqual({ why: "Found by the search.", catch: null });
+    expect(reasonsOf("")).toEqual({ why: null, catch: null });
+  });
+});
+
 describe("the words", () => {
-  it("heads each day, says each time in his zone and each event's details", () => {
+  it("heads each day, says each time in his zone", () => {
     expect([dayHead("2026-12-10", NOW, IN), dayHead("2026-12-11", NOW, IN), dayHead("2026-12-12", NOW, IN), dayHead("2027-01-02", NOW, IN)]).toEqual([
       "Today · Thu 10 Dec",
       "Tomorrow · Fri 11 Dec",
@@ -229,9 +316,6 @@ describe("the words", () => {
     ]);
     expect(timeWords({ when: "2026-12-12T03:30:00.000Z", minutes: null, where: null }, IN)).toBe("9:00 am");
     expect(timeWords({ when: "2026-12-12", minutes: null, where: null }, IN)).toBe("Time not set");
-    expect(detailWords({ when: "2026-12-12T03:30:00.000Z", minutes: null, where: "Hitec City" })).toBe("length not known · Hitec City");
-    expect(detailWords({ when: "2026-12-12T03:30:00.000Z", minutes: 90, where: null })).toBe("1 hr 30 min");
-    expect(detailWords({ when: "2026-12-12", minutes: null, where: null })).toBe("may clash");
   });
 
   it("says the pick and who goes, and whether he goes himself", () => {
@@ -256,6 +340,9 @@ describe("the words", () => {
     expect(eventEventWords("event-set", { from: side("found", false, []), to: side("applied", false, ["Tara"]) })).toBe("marked the event Not applied → Applied; who goes: Tara");
     expect(eventEventWords("event-set", { from: side("found", false, []), to: side("found", false, []) })).toBe("set the event: Not applied");
     expect(eventEventWords("event-set", { from: side("found", false, ["Tara", "Kiran"]), to: side("found", false, ["Kiran", "Tara"]) })).toBe("set the event: Not applied");
+    const at = (link: string | null, closes: string | null) => ({ ...side("found", false, []), link, closes });
+    expect(eventEventWords("event-set", { from: side("found", false, []), to: at("https://example.com/", "2026-12-23") })).toBe("set its registration link; set when registration closes: 2026-12-23");
+    expect(eventEventWords("event-set", { from: at("https://example.com/", "2026-12-23"), to: at(null, null) })).toBe("took off its registration link; took off when registration closes");
     expect(eventEventWords("event-set", { from: side("going", true, []), to: null })).toBe("took it off Events");
     expect(eventEventWords("event-set", { from: null, to: { state: "maybe" } })).toBeNull();
     expect(eventEventWords("reminder-set", { from: null, to: null })).toBeNull();
