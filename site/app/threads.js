@@ -98,6 +98,10 @@
 // thread's panel names the collections it is in, and ⌘K finds them. A thread opened from a collection walks it with J
 // and K under a bar that says where it is, because the history entry names the collection (site/app/page-view.js),
 // which a reload keeps and a copied address never carries. Collections are his alone: an invited person never sees one.
+// A collection lists its open threads, numbered among themselves, with the done and dropped ones folded under them.
+//
+// The list is read when the page opens, and again when he comes back to the tab or opens a room (`freshen`), so a tab
+// left open never shows this morning's threads; it waits while he is typing or has a sheet or a picker open.
 //
 // Any thread can be one meeting (meetings.js holds their words): a day, its time not set, or a moment shown in the
 // reader's own zone, with a length, a where and the people in the room besides him. A meeting's thread opens with
@@ -202,6 +206,7 @@ import {
   keptWords as keptHistory,
   makesNew,
   moreLabel,
+  closedLine,
   movedTo,
   nameProblem,
   pickList,
@@ -398,6 +403,9 @@ import {
 
 /** @type {readonly Status[]} */
 const OPEN = ['received', 'act', 'discuss'];
+
+/** How old the list may be before coming back to the tab, or opening a room, reads it again. */
+const FRESH_MS = 20_000;
 
 /** The reasons Drop offers, in the order their keys (1 to 4) pick them. */
 const REASONS = [
@@ -1264,6 +1272,9 @@ class Threads {
     this.collectionMissing = null;
     /** The collection's search and filter, and a ticket so an answer for an older ask is dropped. @type {'open' | 'done' | null} */
     this.keptFilter = null;
+    /** The collection's done and dropped threads, read apart from its open ones, and whether he unfolded them. @type {import('./threads-store.js').CollectionShown | null} */
+    this.keptClosed = null;
+    this.keptClosedOpen = false;
     this.keptWords = '';
     this.keptTicket = 0;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -1335,6 +1346,11 @@ class Threads {
     this.space = null;
     /** @type {Map<number, Thread>} */
     this.threads = new Map();
+    /** How many times a thread was set here, so a read begun before a change is never laid over it. */
+    this.changes = 0;
+    /** When the list was last read, and whether it is being read again (`freshen`). */
+    this.readAt = 0;
+    this.freshening = false;
     this.loaded = false;
     /** Who is signed in: the owner, or a person he invited to a thread. @type {'owner' | 'member'} */
     this.caller = 'owner';
@@ -1522,6 +1538,9 @@ class Threads {
       if (box.id === 'person-name') void this.savePersonName();
     });
     window.addEventListener('popstate', () => this.onPop());
+    // A tab left open shows what the sync and his other devices did since, as soon as he is back on it.
+    document.addEventListener('visibilitychange', () => void this.freshen());
+    window.addEventListener('focus', () => void this.freshen());
     window.addEventListener('message', (event) => this.onPageMessage(event));
     document.addEventListener('fullscreenchange', () => this.onPresenting());
     this.wide.addEventListener('change', () => {
@@ -1670,14 +1689,70 @@ class Threads {
     }
   }
 
+  /** Every thread the reader has, as the lists answer now. */
+  async readThreads() {
+    if (this.caller === 'member') return listMine();
+    return (await Promise.all(TABS.map((tab) => listAll(tab)))).flatMap((page) => page.threads);
+  }
+
+  /**
+   * The list as just read, in place of the one held. An invited person's keeps the threads they opened from a
+   * collection shared with them, which their own list never names.
+   * @param {Thread[]} threads
+   */
+  holdThreads(threads) {
+    const kept = this.member ? [...this.threads.values()].filter((thread) => !this.ownThreads.has(thread.number)) : [];
+    this.threads = new Map([...kept, ...threads].map((thread) => [thread.number, thread]));
+    if (this.member) this.ownThreads = new Set(threads.map((thread) => thread.number));
+    this.readAt = Date.now();
+  }
+
+  /** A thread as the page holds it now. @param {number} number @param {Thread} thread */
+  put(number, thread) {
+    this.changes += 1;
+    this.threads.set(number, thread);
+  }
+
+  /** Whether he is in the middle of something a redraw would take from him: a sheet, a picker, an edit, a box or a drag. */
+  busy() {
+    return this.overlay !== null || this.eventMenu !== null || this.laterOf !== null || this.editing !== null || this.reply !== null || this.dragging !== null || typingIn(document.activeElement);
+  }
+
+  /**
+   * The threads read again when he comes back to the tab or opens a room, at most once in `FRESH_MS`, so a tab left
+   * open never shows this morning's list. It waits while he is in the middle of something, gives way to a change made
+   * here while it was reading, and a failure leaves what is shown: the next return tries again. A thread being read
+   * keeps its page as it is; the menu's counts follow everywhere.
+   */
+  async freshen() {
+    if (!this.loaded || this.freshening || document.hidden || Date.now() - this.readAt < FRESH_MS || this.busy()) return;
+    this.freshening = true;
+    const changes = this.changes;
+    try {
+      const threads = await this.readThreads();
+      if (changes !== this.changes || this.busy()) return;
+      this.holdThreads(threads);
+    } catch {
+      return;
+    } finally {
+      this.freshening = false;
+    }
+    const view = this.route.view;
+    if (view === 'today' || view === 'list' || view === 'meetings' || view === 'events') {
+      this.keepScroll = true;
+      this.render();
+    } else this.renderNav();
+    if (this.route.view === 'collection') void this.loadCollection(this.route.number, { keep: true });
+    if (this.member) return;
+    void this.loadPins();
+    void this.loadEvents();
+  }
+
   async loadAll() {
-    if (this.caller === 'member') {
-      const mine = await listMine();
-      this.threads = new Map(mine.map((thread) => [thread.number, thread]));
-      this.ownThreads = new Set(mine.map((thread) => thread.number));
-    } else {
-      const [pages, people] = await Promise.all([Promise.all(TABS.map((tab) => listAll(tab))), listPeople()]);
-      this.threads = new Map(pages.flatMap((page) => page.threads).map((thread) => [thread.number, thread]));
+    if (this.caller === 'member') this.holdThreads(await this.readThreads());
+    else {
+      const [threads, people] = await Promise.all([this.readThreads(), listPeople()]);
+      this.holdThreads(threads);
       this.people = people;
       // The asks and the journal load on their own, so a failed call leaves everything else working; each room says it failed.
       void this.loadAsks();
@@ -1794,7 +1869,7 @@ class Threads {
    */
   remember(thread, given = {}) {
     const known = this.threads.get(thread.number);
-    this.threads.set(thread.number, {
+    this.put(thread.number, {
       ...thread,
       shared: given.shared ?? thread.shared ?? known?.shared ?? 0,
       waiting: given.acted ? false : (thread.waiting ?? known?.waiting ?? false),
@@ -1965,6 +2040,8 @@ class Threads {
         this.collection = null;
         this.keptWords = '';
         this.keptFilter = null;
+        this.keptClosed = null;
+        this.keptClosedOpen = false;
       }
       this.collectionMissing = null;
       this.addWords = '';
@@ -2010,6 +2087,7 @@ class Threads {
     if (route.view === 'asks') void this.loadAsks();
     if (route.view === 'distribution') void this.loadDistribution();
     if (route.view === 'events') void this.loadEvents();
+    if (route.view !== 'thread') void this.freshen();
     if (route.view === 'collections') void this.loadRoom();
     if (route.view === 'collection') {
       void this.loadCollection(route.number);
@@ -5135,7 +5213,7 @@ class Threads {
   /** Marks a thread active now, and for the owner no longer waiting on him. @param {number} number */
   touchThread(number) {
     const known = this.threads.get(number);
-    if (known) this.threads.set(number, { ...known, activityAt: new Date().toISOString(), waiting: this.member ? (known.waiting ?? false) : false });
+    if (known) this.put(number, { ...known, activityAt: new Date().toISOString(), waiting: this.member ? (known.waiting ?? false) : false });
   }
 
   /** @param {Thread} thread @param {Page} page */
@@ -7258,13 +7336,27 @@ class Threads {
 
   /* ---------- Collections: the room, a collection, the L picker, and their saves ---------- */
 
+  /** The pinned collections and how many there are, read into the menu alone; a failure leaves the menu as it was. */
+  async loadPins() {
+    try {
+      this.holdCollections(await listCollections('', null));
+    } catch {
+      return;
+    }
+    this.renderNav();
+  }
+
+  /** @param {import('./threads-store.js').CollectionList} listed */
+  holdCollections(listed) {
+    this.pins = listed.pinned;
+    this.recentCollections = [...listed.pinned, ...listed.collections].sort((a, b) => b.changedAt.localeCompare(a.changedAt) || b.number - a.number);
+    this.collectionsCount = listed.pinned.length + listed.count;
+  }
+
   /** The pinned collections and how many there are, for the rail and the L picker, read again after every change. */
   async loadCollections() {
     try {
-      const listed = await listCollections('', null);
-      this.pins = listed.pinned;
-      this.recentCollections = [...listed.pinned, ...listed.collections].sort((a, b) => b.changedAt.localeCompare(a.changedAt) || b.number - a.number);
-      this.collectionsCount = listed.pinned.length + listed.count;
+      this.holdCollections(await listCollections('', null));
     } catch (error) {
       this.fail(error, "The collections didn't load.");
       return;
@@ -7394,22 +7486,36 @@ class Threads {
   /**
    * A collection with its threads as paged so far, searched and filtered by what is asked now: a fresh first page, or
    * the next after the last place shown; `keep` asks again for at least as many rows as show now, as after a change.
+   * In his order the open threads are the list, and the done and dropped ones are read beside them for the fold under
+   * it; `more` pages the list and `moreClosed` the fold.
    * @param {number} number
-   * @param {{ more?: boolean, keep?: boolean }} [how]
+   * @param {{ more?: boolean, moreClosed?: boolean, keep?: boolean }} [how]
    */
   async loadCollection(number, how = {}) {
     const ticket = ++this.keptTicket;
-    const asked = { words: this.keptWords, status: this.keptFilter };
-    const want = how.keep ? Math.max(this.collection?.threads.length ?? 0, KEPT_PAGE) : 0;
-    try {
-      let shown = await showCollection(number, { ...asked, after: how.more ? (this.collection?.next ?? null) : null });
-      if (how.more && this.collection) shown = { ...shown, threads: [...this.collection.threads, ...shown.threads] };
+    const folded = this.keptInOrder();
+    /**
+     * @param {import('./threads-store.js').CollectionQuery} asked @param {import('./threads-store.js').CollectionShown | null} held @param {boolean} more
+     */
+    const read = async (asked, held, more) => {
+      if (more && held === null) return null;
+      const want = how.keep ? Math.max(held?.threads.length ?? 0, KEPT_PAGE) : 0;
+      let shown = await showCollection(number, { ...asked, after: more ? (held?.next ?? null) : null });
+      if (more && held) shown = { ...shown, threads: [...held.threads, ...shown.threads] };
       while (shown.threads.length < want && shown.next !== null) {
         const page = await showCollection(number, { ...asked, after: shown.next });
         shown = { ...page, threads: [...shown.threads, ...page.threads] };
       }
+      return shown;
+    };
+    try {
+      const [shown, closed] = await Promise.all([
+        how.moreClosed ? this.collection : read({ words: this.keptWords, status: folded ? 'open' : this.keptFilter }, this.collection, how.more === true),
+        !folded ? null : how.more ? this.keptClosed : read({ status: 'done' }, this.keptClosed, how.moreClosed === true),
+      ]);
       if (ticket !== this.keptTicket) return;
       this.collection = shown;
+      this.keptClosed = closed;
       this.collectionMissing = null;
     } catch (error) {
       if (ticket !== this.keptTicket) return;
@@ -7443,7 +7549,7 @@ class Threads {
     this.render();
   }
 
-  /** Whether the collection shows every thread in his order, so its rows can be moved. */
+  /** Whether the collection shows its threads in his order, the closed ones folded under it, so its rows can be moved. */
   keptInOrder() {
     return this.keptWords.trim() === '' && this.keptFilter === null;
   }
@@ -7517,33 +7623,48 @@ class Threads {
     const inOrder = this.keptInOrder() && !this.member;
     const total = shown.collection.threads;
     const more = moreLabel(shown.threads.length, shown.count, KEPT_PAGE);
+    const closed = this.keptInOrder() ? this.keptClosed : null;
     const rows =
       total === 0
         ? [el('div', { class: 't-empty' }, ['Nothing kept here yet. Press ', kbd('L'), ' on any thread, or add one above.'])]
         : shown.threads.length === 0
-          ? [el('div', { class: 't-empty' }, [`Nothing in ${shown.collection.name} matches.`])]
-          : shown.threads.map((thread) => this.keptRow(thread, inOrder));
+          ? [el('div', { class: 't-empty' }, [this.keptInOrder() ? 'Nothing open here.' : `Nothing in ${shown.collection.name} matches.`])]
+          : shown.threads.map((thread, i) => this.keptRow(thread, this.keptInOrder() ? i + 1 : null, inOrder));
+    const moreClosed = closed === null ? '' : moreLabel(closed.threads.length, closed.count, KEPT_PAGE);
+    const fold =
+      closed === null || closed.count === 0
+        ? []
+        : [
+            el('div', { class: 't-list t-kept-closed' }, [
+              el('button', { type: 'button', class: 't-fold', 'data-act': 'kept-closed', 'aria-expanded': String(this.keptClosedOpen) }, [closedLine(closed.count), icon('chev')]),
+              ...(this.keptClosedOpen
+                ? [el('div', { class: 't-fold-rows' }, closed.threads.map((thread) => this.keptRow(thread, null, false))), ...(moreClosed ? [el('button', { type: 'button', class: 't-more', 'data-act': 'kept-more-closed' }, [moreClosed])] : [])]
+                : []),
+            ]),
+          ];
     return [
       el('div', { class: 't-list', 'data-kept-list': '' }, [...rows, ...(more ? [el('button', { type: 'button', class: 't-more', 'data-act': 'kept-more' }, [more])] : [])]),
+      ...fold,
       el('p', { class: 't-note' }, [
         ...(inOrder
-          ? total > 1
+          ? shown.threads.length > 1
             ? ['Drag to set the order they are read in. ', kbd('⌥'), kbd('↑'), kbd('↓'), ' moves the focused one; ⋯ moves it to the top, the bottom or any place.']
             : []
           : this.member && this.keptInOrder()
             ? ['In the order Suresh set. ', kbd('J'), ' and ', kbd('K'), ' walk them once you open one.']
-          : [`${shown.count} of ${total} match. The numbers are each thread's place. Clear the search to reorder.`]),
+          : [`${shown.count} of ${total} match. Clear the search to reorder.`]),
       ]),
     ];
   }
 
   /**
-   * One thread in a collection: its place, its title, where it stands, and ⋯. In his order it is dragged, and moved
-   * with ⌥↑ and ⌥↓ while it has the focus.
+   * One thread in a collection: its place among the open ones, its title, where it stands, and ⋯. In his order it is
+   * dragged, and moved with ⌥↑ and ⌥↓ while it has the focus. A closed one, or one a search found, shows no place.
    * @param {KeptThread} thread
+   * @param {number | null} nth
    * @param {boolean} movable
    */
-  keptRow(thread, movable) {
+  keptRow(thread, nth, movable) {
     const meta = el('span', { class: 't-row-meta' }, []);
     const tag = tagOf(thread, []);
     if (tag) meta.append(el('span', { class: 't-chip t-chip-status', 'data-status': tag.status }, [tag.words]));
@@ -7551,7 +7672,7 @@ class Threads {
       el('button', { type: 'button', class: 't-icon-button', 'data-act': 'kept-menu', 'data-number': String(thread.number), 'aria-haspopup': 'dialog', 'aria-label': `More for #${thread.number}` }, [icon('more')]),
     );
     return el('div', { class: 't-row t-row-kept', tabindex: '0', 'data-kept': String(thread.number), 'data-place': String(thread.place), ...(movable ? { draggable: 'true' } : {}) }, [
-      el('span', { class: 't-num' }, [String(thread.place)]),
+      el('span', { class: 't-num' }, [nth === null ? '' : String(nth)]),
       el('a', { class: 't-row-main', href: threadPath(thread), 'data-thread': String(thread.number), 'data-from-kept': '' }, [
         el('span', { class: 't-row-title' }, [...rowMark(thread), `#${thread.number} `, titleOf(thread)]),
         // An invited person's rows say what the thread says, as their own list's do, never whose it is.
@@ -7563,7 +7684,7 @@ class Threads {
 
   /** The add box's matches: threads the search answered for the words typed, those already here marked. */
   addPicks() {
-    const here = new Set((this.collection?.threads ?? []).map((thread) => thread.number));
+    const here = new Set([...(this.collection?.threads ?? []), ...(this.keptClosed?.threads ?? [])].map((thread) => thread.number));
     return this.addFound.slice(0, PICKS).map((thread, i) =>
       el('button', { type: 'button', class: 't-picker-item', 'data-act': 'kept-add', 'data-number': String(thread.number), 'aria-selected': String(i === 0) }, [
         icon(here.has(thread.number) ? 'check' : 'plus'),
@@ -7636,7 +7757,7 @@ class Threads {
         ]),
       ]),
       row('Joins on its own', rule),
-      row('Threads', [el('span', { class: 't-dval t-dval-soft' }, [threadsLine(collection.threads)])]),
+      row('Threads', [el('span', { class: 't-dval t-dval-soft' }, [threadsLine(collection.threads), ...(this.keptInOrder() && this.keptClosed !== null && this.keptClosed.count > 0 ? [`, ${this.keptClosed.count} closed`] : [])])]),
       row('Started', [el('span', { class: 't-dval t-dval-soft' }, [when(collection.createdAt)])]),
       row('Last change', [el('span', { class: 't-dval t-dval-soft' }, [`${ago(collection.changedAt)} ago`])]),
       el('div', { class: 't-drow' }, [el('span', {}, [el('button', { type: 'button', class: 't-text-btn', 'data-act': 'collection-delete' }, ['Delete the collection…'])])]),
@@ -7670,11 +7791,18 @@ class Threads {
   async loadWalk(number) {
     if (this.walking?.number === number) return;
     try {
-      let shown = await showCollection(number);
+      // As its page lists them: the open ones in his order, then the closed ones.
+      let shown = await showCollection(number, { status: 'open' });
       const threads = [...shown.threads];
-      while (shown.next !== null) {
-        shown = await showCollection(number, { after: shown.next });
-        threads.push(...shown.threads);
+      for (const status of /** @type {const} */ (['open', 'done'])) {
+        if (status === 'done') {
+          shown = await showCollection(number, { status });
+          threads.push(...shown.threads);
+        }
+        while (shown.next !== null) {
+          shown = await showCollection(number, { status, after: shown.next });
+          threads.push(...shown.threads);
+        }
       }
       if (!this.member) for (const thread of threads) if (!this.threads.has(thread.number)) this.remember(thread);
       this.walking = { number, name: shown.collection.name, threads: threads.map((thread) => thread.number) };
@@ -7857,7 +7985,7 @@ class Threads {
    * @returns {number | null}
    */
   placeBefore(collection, number) {
-    const row = this.collection?.collection.number === collection ? this.collection.threads.find((thread) => thread.number === number) : undefined;
+    const row = this.collection?.collection.number === collection ? this.keptThread(number) : undefined;
     return row?.place ?? null;
   }
 
@@ -7874,6 +8002,28 @@ class Threads {
     if (this.route.view === 'thread' && this.shown) void this.refreshShown(this.shown.thread.number);
     if (this.from === 'collection' && this.fromCollection === collection) void this.loadWalk(collection);
     await shown;
+  }
+
+  /** A thread of the collection shown, open or closed, as its page holds it. @param {number} number */
+  keptThread(number) {
+    return [...(this.collection?.threads ?? []), ...(this.keptClosed?.threads ?? [])].find((thread) => thread.number === number);
+  }
+
+  /**
+   * Moves a thread to the nth place among the open ones, from 1, as the page counts them: its place in the collection
+   * is the one the thread there has, the closed ones between them keeping theirs. A place not paged in yet is read first.
+   * @param {number} number
+   * @param {number} nth
+   * @param {boolean} [focus]
+   */
+  async moveKeptToNth(number, nth, focus = false) {
+    while (this.collection && this.collection.threads.length < nth && this.collection.next !== null) {
+      const held = this.collection;
+      await this.loadCollection(held.collection.number, { more: true });
+      if (this.collection === held) return;
+    }
+    const to = this.collection?.threads[nth - 1]?.place;
+    if (to !== undefined) await this.moveKeptTo(number, to, focus);
   }
 
   /**
@@ -7894,8 +8044,8 @@ class Threads {
     const moving = shown.threads.find((thread) => thread.number === number);
     const at = rows.findIndex((thread) => thread.place >= to + (to > from ? 1 : 0));
     if (moving) rows.splice(at < 0 ? rows.length : at, 0, moving);
-    const first = shown.threads[0]?.place ?? 1;
-    this.collection = { ...shown, threads: rows.map((thread, i) => ({ ...thread, place: first + i })) };
+    this.collection = { ...shown, threads: rows.map((thread, i) => ({ ...thread, place: shown.threads[i]?.place ?? thread.place })) };
+    const nth = rows.findIndex((thread) => thread.number === number) + 1;
     this.drawKept();
     if (focus) this.focusKept(number);
     try {
@@ -7905,7 +8055,7 @@ class Threads {
     }
     await this.afterKept(collection.number);
     if (focus) this.focusKept(number);
-    this.say(`#${number} moved to place ${to}.`, async () => {
+    this.say(`#${number} moved to place ${nth}.`, async () => {
       try {
         await changeKept(collection.number, { move: number, to: from });
       } catch (error) {
@@ -7924,11 +8074,13 @@ class Threads {
   /** The ⋯ menu of a thread in the collection shown: the top, the bottom, a place, or out. @param {number} number */
   openKeptMenu(number) {
     const shown = this.collection;
-    const thread = shown?.threads.find((one) => one.number === number);
+    const thread = this.keptThread(number);
     if (!shown || !thread) return;
-    const count = shown.collection.threads;
-    const inOrder = this.keptInOrder();
-    const place = el('input', { class: 't-field', id: 'kept-place', type: 'number', min: '1', max: String(count), value: String(thread.place), 'aria-label': 'Place' });
+    const count = shown.count;
+    const nth = shown.threads.findIndex((one) => one.number === number) + 1;
+    const closed = this.keptInOrder() && nth === 0;
+    const inOrder = this.keptInOrder() && !closed;
+    const place = el('input', { class: 't-field', id: 'kept-place', type: 'number', min: '1', max: String(count), value: String(nth), 'aria-label': 'Place' });
     this.keptMenu = number;
     this.openOverlay('kept-menu', `#${number} in ${shown.collection.name}`, 'narrow', [
       this.sheetHead(`#${number} in ${shown.collection.name}`),
@@ -7936,11 +8088,13 @@ class Threads {
         el('div', { class: 't-pick-list' }, [
           ...(inOrder
             ? [
-                el('button', { type: 'button', class: 't-pick', 'data-act': 'kept-top', ...(thread.place === 1 ? { disabled: '' } : {}) }, ['Move to the top', kbd('⌥⇧↑')]),
-                el('button', { type: 'button', class: 't-pick', 'data-act': 'kept-bottom', ...(thread.place === count ? { disabled: '' } : {}) }, ['Move to the bottom', kbd('⌥⇧↓')]),
+                el('button', { type: 'button', class: 't-pick', 'data-act': 'kept-top', ...(nth === 1 ? { disabled: '' } : {}) }, ['Move to the top', kbd('⌥⇧↑')]),
+                el('button', { type: 'button', class: 't-pick', 'data-act': 'kept-bottom', ...(nth === count ? { disabled: '' } : {}) }, ['Move to the bottom', kbd('⌥⇧↓')]),
                 el('form', { class: 't-place-form', 'data-submit': 'kept-place' }, [el('span', {}, ['Move to place']), place, el('span', {}, [`of ${count}`]), el('button', { type: 'submit', class: 't-btn' }, ['Move'])]),
               ]
-            : [el('p', { class: 't-note' }, ['Clear the search to move it.'])]),
+            : closed
+              ? []
+              : [el('p', { class: 't-note' }, ['Clear the search to move it.'])]),
           el('button', { type: 'button', class: 't-pick', 'data-act': 'kept-out' }, [`Take it out of ${shown.collection.name}`]),
         ]),
       ]),
@@ -8335,7 +8489,7 @@ class Threads {
    */
   onDrag(event) {
     const target = event.target instanceof Element ? event.target.closest('.t-row-kept') : null;
-    if (!(target instanceof HTMLElement) || this.route.view !== 'collection' || !this.keptInOrder()) return;
+    if (!(target instanceof HTMLElement) || target.draggable !== true || this.route.view !== 'collection' || !this.keptInOrder()) return;
     const number = Number(target.dataset.kept);
     if (event.type === 'dragstart') {
       this.dragging = number;
@@ -8419,7 +8573,7 @@ class Threads {
     const list = this.walk();
     const at = list.indexOf(thread.number);
     const predicted = { ...predict(thread, action), waiting: false };
-    this.threads.set(thread.number, predicted);
+    this.put(thread.number, predicted);
     if (this.shown?.thread.number === thread.number) this.shown = { ...this.shown, thread: predicted };
     this.closeOverlay();
     this.reply = null;
@@ -8438,7 +8592,7 @@ class Threads {
     try {
       saved = await move(thread.number, action);
     } catch (error) {
-      this.threads.set(thread.number, thread);
+      this.put(thread.number, thread);
       if (this.shown?.thread.number === thread.number) this.shown = { ...this.shown, thread };
       this.keepScroll = true;
       this.render();
@@ -8646,7 +8800,7 @@ class Threads {
     /** @type {Action} */
     const action = which === 'public' ? { action: thread.publicAt === null ? 'publish' : 'unpublish' } : { action: thread.feedAt ? 'unpost' : 'post' };
     const predicted = predict(thread, action);
-    this.threads.set(thread.number, { ...predicted, shared: thread.shared ?? 0 });
+    this.put(thread.number, { ...predicted, shared: thread.shared ?? 0 });
     if (this.shown?.thread.number === thread.number) this.shown = { ...this.shown, thread: predicted };
     this.keepScroll = true;
     this.render();
@@ -8656,7 +8810,7 @@ class Threads {
     try {
       saved = await move(thread.number, action);
     } catch (error) {
-      this.threads.set(thread.number, thread);
+      this.put(thread.number, thread);
       if (this.shown?.thread.number === thread.number) this.shown = { ...this.shown, thread };
       this.keepScroll = true;
       this.render();
@@ -8739,7 +8893,7 @@ class Threads {
       return;
     }
     this.clearProblem();
-    for (const thread of this.threads.values()) if (answeredAsk(thread)?.number === number && thread.waiting) this.threads.set(thread.number, { ...thread, waiting: false });
+    for (const thread of this.threads.values()) if (answeredAsk(thread)?.number === number && thread.waiting) this.put(thread.number, { ...thread, waiting: false });
     this.say(markedWords(marked), null);
     await this.refreshShown(number);
   }
@@ -9464,7 +9618,7 @@ class Threads {
     this.newDraft = null;
     this.closeOverlay();
     this.clearProblem();
-    this.threads.set(thread.number, thread);
+    this.put(thread.number, thread);
     this.tab = tabOf(thread.status);
     this.only = null;
     this.from = 'list';
@@ -9913,6 +10067,14 @@ class Threads {
       case 'kept-more':
         if (this.collection) void this.loadCollection(this.collection.collection.number, { more: true });
         break;
+      case 'kept-more-closed':
+        if (this.collection) void this.loadCollection(this.collection.collection.number, { moreClosed: true });
+        break;
+      case 'kept-closed':
+        this.keptClosedOpen = !this.keptClosedOpen;
+        this.drawKept();
+        focusIn(this.main, '[data-act="kept-closed"]');
+        break;
       case 'kept-filter': {
         const which = button.dataset.filter;
         this.keptFilter = which === 'open' || which === 'done' ? which : null;
@@ -9941,9 +10103,9 @@ class Threads {
       case 'kept-top':
       case 'kept-bottom': {
         const number = this.keptMenu;
-        const count = this.collection?.collection.threads ?? 0;
+        const count = this.collection?.count ?? 0;
         this.closeOverlay();
-        if (number !== null) void this.moveKeptTo(number, button.dataset.act === 'kept-top' ? 1 : count);
+        if (number !== null) void this.moveKeptToNth(number, button.dataset.act === 'kept-top' ? 1 : count);
         break;
       }
       case 'kept-out':
@@ -10352,10 +10514,10 @@ class Threads {
     if (kind === 'kept-place') {
       const box = this.dialog.querySelector('#kept-place');
       const number = this.keptMenu;
-      const count = this.collection?.collection.threads ?? 0;
+      const count = this.collection?.count ?? 0;
       const to = box instanceof HTMLInputElement ? Math.max(1, Math.min(count, Math.round(Number(box.value)) || 1)) : 1;
       this.closeOverlay();
-      if (number !== null) void this.moveKeptTo(number, to);
+      if (number !== null) void this.moveKeptToNth(number, to);
     }
     if (kind === 'journal-answer') {
       const box = this.main.querySelector('#journal-answer');
@@ -10457,8 +10619,11 @@ class Threads {
     if (kept && event.altKey && !event.metaKey && !event.ctrlKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       event.preventDefault();
       if (!this.collection || !this.keptInOrder()) return;
-      const to = movedTo(Number(kept.dataset.place), this.collection.collection.threads, event.key === 'ArrowUp' ? 'up' : 'down', event.shiftKey);
-      if (to !== null) void this.moveKeptTo(Number(kept.dataset.kept), to, true);
+      const number = Number(kept.dataset.kept);
+      const nth = this.collection.threads.findIndex((thread) => thread.number === number) + 1;
+      if (nth === 0) return;
+      const to = movedTo(nth, this.collection.count, event.key === 'ArrowUp' ? 'up' : 'down', event.shiftKey);
+      if (to !== null) void this.moveKeptToNth(number, to, true);
       return;
     }
     if (kept && event.key === 'Enter') {

@@ -21,6 +21,7 @@ import {
   nameProblem,
   pickList,
   ruleLine,
+  closedLine,
   threadsLine,
   walkLine,
 } from "../site/app/collections.js";
@@ -40,6 +41,7 @@ describe("a collection's address", () => {
 describe("a collection's words", () => {
   it("counts threads and says its rule", () => {
     expect([threadsLine(0), threadsLine(1), threadsLine(6)]).toEqual(["No threads yet", "1 thread", "6 threads"]);
+    expect([closedLine(1), closedLine(8)]).toEqual(["1 done or dropped", "8 done or dropped"]);
     expect(collectionLine(known(3, "Every screen", 6, "Design page:"))).toBe("6 threads · new “Design page:” threads join on their own");
     expect(collectionLine(known(4, "Talk", 1))).toBe("1 thread");
     expect(ruleLine("Design page:")).toBe("New threads titled “Design page: …” join at the end.");

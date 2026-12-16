@@ -973,6 +973,9 @@ textarea.t-field { resize: vertical; line-height: 1.5; }
 .t-fold .t-i { width: 13px; height: 13px; transition: transform 0.15s; }
 .t-fold[aria-expanded="true"] .t-i { transform: rotate(180deg); }
 .t-fold-rows .t-row { opacity: 0.72; }
+.t-kept-closed { margin-top: 12px; }
+.t-kept-closed > .t-fold { border-top: 0; min-height: 44px; }
+.t-kept-closed > .t-fold .t-i { margin-left: auto; }
 
 .t-person { display: grid; grid-template-columns: minmax(0, 1fr) 250px; grid-template-areas: "head head" "main side"; align-items: start; gap: 22px 36px; max-width: 1000px; margin: 0 auto; padding: 20px 28px 56px; }
 .t-person-head { grid-area: head; display: grid; gap: 10px; min-width: 0; }
