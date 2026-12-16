@@ -13,6 +13,10 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  answersWords,
+  ownWords,
+  others,
+  standing,
   EVENT_MINUTES,
   STRIP_DAYS,
   STATES,
@@ -346,5 +350,33 @@ describe("the words", () => {
     expect(eventEventWords("event-set", { from: side("going", true, []), to: null })).toBe("took it off Events");
     expect(eventEventWords("event-set", { from: null, to: { state: "maybe" } })).toBeNull();
     expect(eventEventWords("reminder-set", { from: null, to: null })).toBeNull();
+  });
+});
+
+describe("each person's own answer", () => {
+  const on = (event: Partial<Event>): Event => ({ state: "applied", self: false, mine: null, goers: [], ...event });
+
+  it("reads what needs the reader from their own answer, never from someone else's", () => {
+    expect(standing(on({ mine: null }))).toBe("found");
+    expect(standing(on({ mine: "going", self: true }))).toBe("going");
+    expect(standing({ state: "applied", self: true, goers: [] })).toBe("applied");
+  });
+
+  it("says where each of the others stands, with whoever hasn't said among them", () => {
+    const event = on({ goers: [{ number: 4, name: "Kiran", state: "applied" }, { number: 5, name: "Tara", state: "skipped" }] });
+    const team = [{ number: 4, name: "Kiran" }, { number: 6, name: "Meera" }];
+    expect(answersWords(others(event, team))).toBe("Kiran applied · Tara isn’t going · Meera hasn’t applied");
+    expect(answersWords([{ name: "Asha" }, { name: "Dev", state: "found" }, { name: "Kiran", state: "waitlist" }, { name: "Tara", state: "going" }])).toBe("Tara is going · Kiran is on the waitlist · Asha and Dev haven’t applied");
+    expect(answersWords([])).toBe("");
+    expect(ownWords("applied")).toBe("you applied");
+    // To a person he shares with, nobody has a number: he is matched as himself and the rest by name.
+    const theirs = on({ goers: [{ name: "Suresh", owner: true, state: "going" }] });
+    expect(others(theirs, [{ name: "Suresh", owner: true }, { name: "Tara" }]).map((one) => [one.name, one.state])).toEqual([["Suresh", "going"], ["Tara", undefined]]);
+  });
+
+  it("says an answer's history line, with whose it is unless it is their own", () => {
+    expect(eventEventWords("event-answer", { person: 4, name: "Kiran", from: null, to: "applied" })).toBe("answered the event for Kiran: Applied");
+    expect(eventEventWords("event-answer", { person: 4, name: "Kiran", from: null, to: "skipped", own: true })).toBe("answered the event: Not going");
+    expect(eventEventWords("event-answer", { person: null, name: null, from: "applied", to: null })).toBe("took back the answer to the event");
   });
 });

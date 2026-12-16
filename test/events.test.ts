@@ -10,7 +10,10 @@
 // thread that is none and a number nobody has are refused and nothing is written. The calls are the owner's and the
 // sync's: an invited person is refused before anything is read, the owner's writes come only from his own page, signed
 // out nobody gets in, and an invited person never reads an event, in a thread, their list, a collection shared with
-// them or its history; nor does a stranger reading a public thread, a public collection or an ask.
+// them or its history; nor does a stranger reading a public thread, a public collection or an ask. Each person has an
+// answer of their own, his and the sync's to set for anyone, and the event's state follows the furthest of them. The
+// people his Events collection is shared with read the room and answer for themselves alone, only on the events in it,
+// told nobody's number or address, until the invitation is taken back; two of them see each other's answers.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { addDays, todayIn } from "../site/app/reminders.js";
@@ -87,11 +90,13 @@ interface Goer {
   number: number;
   name: string | null;
   photo: string | null;
+  state: string;
 }
 
 interface Facet {
   state: string;
   self: boolean;
+  mine: string | null;
   goers: Goer[];
   link: string | null;
   closes: string | null;
@@ -130,7 +135,7 @@ describe("setting an event", () => {
     expect(before.event).toBeNull();
     await tick();
     const set = await setEvent(n, { state: "applied", self: true, goers: [kiran] }, "sync");
-    expect(set.event).toEqual({ state: "applied", self: true, goers: [{ number: kiran, name: "Kiran", photo: null }], link: null, closes: null });
+    expect(set.event).toEqual({ state: "applied", self: true, mine: "applied", goers: [{ number: kiran, name: "Kiran", photo: null, state: "found" }], link: null, closes: null });
     expect([set.status, set.movedAt]).toEqual([before.status, before.movedAt]);
     expect(set.activityAt > before.activityAt).toBe(true);
     const tab = await answer<{ threads: Thread[] }>(await call("/threads?tab=look"));
@@ -147,7 +152,7 @@ describe("setting an event", () => {
     await setEvent(n, { state: "found", self: false, goers: [kiran, asha, dev] });
     expect((await shown(n)).thread.event?.goers.map((goer) => goer.name)).toEqual(["asha", "Dev", "Kiran"]);
     const after = await setEvent(n, { state: "going", self: true, goers: [dev] });
-    expect(after.event).toEqual({ state: "going", self: true, goers: [{ number: dev, name: "Dev", photo: null }], link: null, closes: null });
+    expect(after.event).toEqual({ state: "going", self: true, mine: "going", goers: [{ number: dev, name: "Dev", photo: null, state: "found" }], link: null, closes: null });
     expect(await count("SELECT COUNT(*) AS n FROM event_goers")).toBe(1);
     // A goer is never invited: nothing opens the thread for them.
     expect(await count("SELECT COUNT(*) AS n FROM members")).toBe(0);
@@ -368,5 +373,161 @@ describe("what others read", () => {
       const text = await response.text();
       expect([path, response.status, /"event"|event-set|goers|Kiran|going/.test(text)]).toEqual([path, 200, false]);
     }
+  });
+});
+
+/** His Events collection holding these threads, shared with each address; answers its number. */
+async function sharedRoom(threads: number[], emails: string[]): Promise<number> {
+  const c = (await answer<{ collection: { number: number } }>(await call("/collections", { body: { name: "Events" } }), 201)).collection.number;
+  for (const n of threads) await answer(await call(`/collections/${c}/threads`, { body: { add: n } }));
+  for (const email of emails) await answer(await call(`/collections/${c}/people`, { body: { add: { email, name: nameFor(email) } } }));
+  return c;
+}
+
+/** "Meera" for meera@example.com. */
+function nameFor(email: string): string {
+  return email.charAt(0).toUpperCase() + email.slice(1, email.indexOf("@"));
+}
+
+/** One person's answer kept as `as` keeps it; answers the event as they are told it. */
+async function say(number: number, body: unknown, as: Who = "owner"): Promise<Facet> {
+  return (await answer<{ thread: { event: Facet } }>(await call(`/threads/${number}/answer`, { as, body }))).thread.event;
+}
+
+interface Room {
+  team: Record<string, unknown>[];
+  events: (Thread & { event: Facet })[];
+  unset: unknown[];
+}
+
+describe("each person's answer", () => {
+  it("is his own or one of ours by number, and the event's state follows the furthest along", async () => {
+    const [kiran, tara] = [await person("Kiran"), await person("Tara")];
+    const n = await thread();
+    await setEvent(n, { state: "found", self: false, goers: [kiran] });
+    const before = (await shown(n)).thread;
+    let event = await say(n, { person: tara, state: "applied" }, "sync");
+    expect([event.state, event.mine, event.self, event.goers.map((goer) => [goer.name, goer.state])]).toEqual(["applied", null, false, [["Kiran", "found"], ["Tara", "applied"]]]);
+    event = await say(n, { state: "going" });
+    expect([event.state, event.mine, event.self]).toEqual(["going", "going", true]);
+    event = await say(n, { state: "skipped" });
+    expect([event.state, event.mine, event.self]).toEqual(["applied", "skipped", false]);
+    event = await say(n, { person: tara, state: null });
+    expect([event.state, event.goers.map((goer) => goer.name)]).toEqual(["found", ["Kiran"]]);
+    const after = await shown(n);
+    expect([after.thread.status, after.thread.movedAt]).toEqual([before.status, before.movedAt]);
+    expect(after.events.filter((one) => one.type === "event-answer").map((one) => [one.actor, one.data])).toEqual([
+      ["sync", { person: tara, name: "Tara", from: null, to: "applied" }],
+      ["owner", { person: null, name: null, from: null, to: "going" }],
+      ["owner", { person: null, name: null, from: "going", to: "skipped" }],
+      ["owner", { person: tara, name: "Tara", from: "applied", to: null }],
+    ]);
+  });
+
+  it("outlives a write of the whole event by a page or command line that knows only one state", async () => {
+    const [kiran, tara] = [await person("Kiran"), await person("Tara")];
+    const n = await thread();
+    await setEvent(n, { state: "found", self: true, goers: [kiran, tara] });
+    await say(n, { person: kiran, state: "going" });
+    const written = (await setEvent(n, { state: "going", self: true, goers: [kiran, tara], closes: "2026-12-23" }, "sync")).event;
+    expect([written?.mine, written?.goers.map((goer) => goer.state)]).toEqual(["found", ["going", "found"]]);
+    const skipped = (await setEvent(n, { state: "skipped", self: true, goers: [kiran, tara] })).event;
+    expect([skipped?.state, skipped?.goers.map((goer) => goer.state)]).toEqual(["skipped", ["going", "found"]]);
+  });
+
+  it("refuses a malformed call, a thread that is no event, one called off, and a number nobody has, writing nothing", async () => {
+    const [n, plain, off] = [await thread(), await thread(), await thread()];
+    await setEvent(n, { state: "found", self: false, goers: [] });
+    await setEvent(off, { state: "skipped", self: false, goers: [] });
+    const events = await count("SELECT COUNT(*) AS n FROM events");
+    for (const body of [{}, { state: "went" }, { state: 1 }, { state: "applied", person: 0 }, { state: "applied", person: "4" }, { state: "applied", extra: 1 }, { person: 1 }, []]) {
+      expect([body, await reasonOf(await call(`/threads/${n}/answer`, { body }))]).toEqual([body, [400, "answer"]]);
+    }
+    expect(await reasonOf(await call(`/threads/${plain}/answer`, { body: { state: "applied" } }))).toEqual([409, "not-an-event"]);
+    expect(await reasonOf(await call(`/threads/${off}/answer`, { body: { state: "applied" } }))).toEqual([409, "not-on"]);
+    expect(await reasonOf(await call(`/threads/${n}/answer`, { body: { state: "applied", person: 99 } }))).toEqual([404, "no-person"]);
+    expect(await reasonOf(await call("/threads/999/answer", { body: { state: "applied" } }))).toEqual([404, "no-thread"]);
+    expect(await reasonOf(await call(`/threads/${n}/answer`, { body: { state: "applied" }, origin: "https://example.com" }))).toEqual([403, "origin"]);
+    expect(await count("SELECT COUNT(*) AS n FROM events")).toBe(events);
+  });
+});
+
+describe("the people he shares Events with", () => {
+  const TARA = "tara@example.com";
+  const meera = { as: { email: MEERA } } as const;
+
+  it("read the room from where they stand, with everyone's answers and nobody's number or address", async () => {
+    const kiran = await person("Kiran");
+    const [n, elsewhere, unset] = [await thread(), await thread(), await thread()];
+    for (const one of [n, elsewhere]) await setEvent(one, { state: "applied", self: true, goers: [kiran] });
+    await sharedRoom([n, unset], [MEERA, TARA]);
+    expect((await answer<{ events: boolean }>(await call("/me", meera))).events).toBe(true);
+    await say(n, { state: "waitlist" }, { email: TARA });
+    const text = await (await call("/events", meera)).text();
+    const room = JSON.parse(text) as Room;
+    expect(room.events.map((row) => row.number)).toEqual([n]);
+    expect(room.events[0]?.event).toEqual({
+      state: "applied",
+      self: false,
+      mine: null,
+      goers: [
+        { name: "Suresh", owner: true, photo: null, state: "applied" },
+        { name: "Kiran", photo: null, state: "found" },
+        { name: "Tara", photo: null, state: "waitlist" },
+      ],
+      link: null,
+      closes: null,
+    });
+    expect(room.team).toEqual([
+      { name: "Suresh", owner: true, photo: null },
+      { name: "Tara", photo: null },
+    ]);
+    expect(room.unset).toEqual([]);
+    expect(/tara@|owner@|meera@/i.test(text)).toBe(false);
+    const his = await answer<Room>(await call("/events"));
+    expect(his.team.map((one) => one.name)).toEqual(["Meera", "Tara"]);
+    expect(his.unset).toHaveLength(1);
+  });
+
+  it("answer for themselves alone, seen by him and the others, never in their other reads", async () => {
+    const n = await thread();
+    await setEvent(n, { state: "found", self: false, goers: [] });
+    const c = await sharedRoom([n], [MEERA]);
+    const event = await say(n, { state: "applied" }, meera.as);
+    expect([event.state, event.mine, event.self, event.goers]).toEqual(["applied", "applied", true, []]);
+    const his = await shown(n);
+    expect(his.thread.event?.goers.map((goer) => [goer.name, goer.state])).toEqual([["Meera", "applied"]]);
+    expect(his.events.filter((one) => one.type === "event-answer").map((one) => [one.actor, one.data.name, one.data.to])).toEqual([["member", "Meera", "applied"]]);
+    const number = his.thread.event?.goers[0]?.number;
+    expect(await reasonOf(await call(`/threads/${n}/answer`, { ...meera, body: { state: "going", person: number } }))).toEqual([403, "owner-only"]);
+    expect(await reasonOf(await call(`/threads/${n}/event`, { ...meera, body: { state: "going", self: true, goers: [] } }))).toEqual([403, "owner-only"]);
+    for (const path of [`/threads/${n}`, "/threads", `/collections/${c}`]) {
+      const text = await (await call(path, meera)).text();
+      expect([path, /"event"|event-answer|event-set|goers/.test(text)]).toEqual([path, false]);
+    }
+  });
+
+  it("reach only the events in that collection, and nothing once the invitation is taken back", async () => {
+    const [n, elsewhere, shared] = [await thread(), await thread(), await thread()];
+    for (const one of [n, elsewhere, shared]) await setEvent(one, { state: "found", self: false, goers: [] });
+    const c = await sharedRoom([n], [MEERA]);
+    // Shared with them on its own, so they read it, but it is no event of the room's.
+    await answer(await call(`/threads/${shared}/people`, { body: { add: { email: MEERA, name: "Meera" } } }));
+    for (const one of [elsewhere, shared, 999]) expect([one, await reasonOf(await call(`/threads/${one}/answer`, { ...meera, body: { state: "applied" } }))]).toEqual([one, [404, "no-thread"]]);
+    const people = (await answer<{ people: { id: string }[] }>(await call(`/collections/${c}/people`))).people;
+    await answer(await call(`/collections/${c}/people`, { body: { remove: people[0]?.id } }));
+    expect(await reasonOf(await call("/events", meera))).toEqual([403, "owner-only"]);
+    expect(await reasonOf(await call(`/threads/${n}/answer`, { ...meera, body: { state: "applied" } }))).toEqual([403, "owner-only"]);
+    expect((await answer<{ events: boolean }>(await call("/me", meera))).events).toBe(false);
+    expect(await count("SELECT COUNT(*) AS n FROM event_goers")).toBe(0);
+  });
+
+  it("are nobody who is only shared another collection, or only one of its threads", async () => {
+    const n = await thread();
+    await setEvent(n, { state: "found", self: false, goers: [] });
+    await sharedRoom([n], [TARA]);
+    await answer(await call(`/threads/${n}/people`, { body: { add: { email: MEERA, name: "Meera" } } }));
+    expect(await reasonOf(await call("/events", meera))).toEqual([403, "owner-only"]);
+    expect(await reasonOf(await call(`/threads/${n}/answer`, { ...meera, body: { state: "applied" } }))).toEqual([403, "owner-only"]);
   });
 });

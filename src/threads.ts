@@ -149,6 +149,14 @@
 // line (`event-set`, with `from` and `to`) is his alone. Refusals: 400 `event` for a malformed call; 404 `no-thread`,
 // `no-person` for a number nobody has; 409 `not-an-event` for clearing a thread that is none. An invited person is
 // refused with 403 `owner-only` before anything is read.
+//
+// Where each person stands on an event is an answer of their own (`POST .../threads/<n>/answer`, `{"state"}`: found,
+// applied, waitlist, going, skipped, or null to take it back). The owner and the sync may give `"person"`, a number, to
+// keep one of ours. A person his Events collection is shared with answers for themselves alone, on an event in it, and
+// is answered the thread with its event as the room shows it to them (src/events.ts), the only two calls that do. The
+// event's own state follows everyone's answers. Its history line (`event-answer`) is his alone. Refusals: 400 `answer`;
+// 403 `owner-only` for anyone else, or for a member naming a person; 404 `no-thread`, `no-person`; 409 `not-an-event`,
+// `not-on` for an event skipped or gone to.
 
 import { identify, type Caller, type Refusal } from "./access.ts";
 import type { Bindings } from "./bindings.ts";
@@ -160,6 +168,7 @@ import { handlePeople, personView } from "./people.ts";
 import { collectionView, handleCollections, sharedView as sharedCollectionView } from "./collections.ts";
 import { handleDistribution } from "./distribution.ts";
 import { handleEvents } from "./events.ts";
+import { sharesEvents } from "./events-store.ts";
 import { collectionsFor, collectionsOf, searchCollections } from "./collections-store.ts";
 import { addCard, listCards } from "./cards.ts";
 import { handlePhoto } from "./photos.ts";
@@ -198,6 +207,7 @@ import {
   markAskRead,
   setAskState,
   setLink,
+  answerEvent,
   setEvent,
   setMeeting,
   setReminder,
@@ -234,6 +244,7 @@ import {
   readOwnAdd,
   quoted,
   readAttendee,
+  readAnswer,
   readEvent,
   readMeeting,
   readReminder,
@@ -325,7 +336,7 @@ function thread(row: ThreadRow, reader: Reader): { readonly [key: string]: JsonV
     publicByNumber: row.public_by_number === 1,
     // His reminder and his event, after the invited person's return above, so their answer never holds either key.
     reminder: reminderOf(row),
-    event: eventFacetView(row),
+    event: eventFacetView(row, reader),
   };
 }
 
@@ -377,14 +388,30 @@ function meetingView(row: ThreadRow, reader: Reader): JsonValue {
 }
 
 /**
- * A thread's event (one he might go to, not a line of its history) as the owner and the sync see it, its goers in name
- * order as a meeting's people are; null while it is none.
+ * A thread's event (one he might go to, not a line of its history), null while it is none: its state, the reader's own
+ * answer (`mine`, null while they haven't said; `self`, whether it is one that isn't "not going"), everyone else's in
+ * name order as a meeting's people are, where they register and its last day. To the owner and the sync each goer has a
+ * number. To a person he shares Events with, whom only the room and their own answer show it to, `mine` is theirs,
+ * matched by the address they signed in with, and Suresh is one of the goers; nobody's number or address is told.
  */
-function eventFacetView(row: ThreadRow): JsonValue {
+function eventFacetView(row: ThreadRow, reader: Reader): JsonValue {
   const event = eventOf(row);
   if (event === null) return null;
-  const goers = event.goers.map((goer) => ({ ...goer, email: null })).sort(byName);
-  return { state: event.state, self: event.self, goers: goers.map((goer) => ({ number: goer.number, name: goer.name, photo: goer.photo })), link: event.link, closes: event.closes };
+  const said = { state: event.state, link: event.link, closes: event.closes };
+  const goers = [...event.goers].sort(byName);
+  if (reader.caller !== "member") {
+    return { ...said, self: event.self, mine: event.mine, goers: goers.map((goer) => ({ number: goer.number, name: goer.name, photo: goer.photo, state: goer.state })) };
+  }
+  const mine = goers.find((goer) => goer.email === reader.email)?.state ?? null;
+  return {
+    ...said,
+    self: mine !== null && mine !== "skipped",
+    mine,
+    goers: [
+      ...(event.mine === null ? [] : [{ name: OWNER_NAME, owner: true, photo: null, state: event.mine }]),
+      ...goers.filter((goer) => goer.email !== reader.email).map((goer) => ({ name: goer.name, photo: goer.photo, state: goer.state })),
+    ],
+  };
 }
 
 /**
@@ -501,7 +528,7 @@ async function me(caller: Caller, env: Bindings): Promise<Response> {
   const ownerPhoto = await ownerPhotoId(env.DB);
   if (caller.caller !== "member") return json(200, { caller: caller.caller, email: caller.caller === "sync" ? null : caller.email, ownerPhoto });
   const face = await personFace(env.DB, caller.email);
-  return json(200, { caller: caller.caller, email: caller.email, name: face.name, ownerPhoto, photo: face.photo });
+  return json(200, { caller: caller.caller, email: caller.email, name: face.name, ownerPhoto, photo: face.photo, events: await sharesEvents(env.DB, caller.email) });
 }
 
 /** An invited person's threads: every one they are in, most recently active first. */
@@ -871,6 +898,25 @@ async function changeEvent(request: Request, number: number, env: Bindings, call
   return json(200, { thread: thread(set, caller) });
 }
 
+/**
+ * Keeps one person's answer to an event: the caller's own, or for the owner and the sync one of ours by number. An
+ * invited person answers for themselves alone, on an event in the collection he shares with them. Answers the thread
+ * with its event, as the room does.
+ */
+async function answerFor(request: Request, number: number, env: Bindings, caller: Caller): Promise<Response> {
+  const length = lengthRefusal(request, MAX_CHANGE_BYTES);
+  if (length !== null) return length;
+  if (caller.caller === "member" && !(await sharesEvents(env.DB, caller.email))) return refuse(403, "owner-only");
+  const asked = readAnswer(await readJson(request));
+  if (asked === null) return refuse(400, "answer");
+  if (caller.caller === "member" && asked.person !== null) return refuse(403, "owner-only");
+  const who = caller.caller === "member" ? { email: caller.email } : asked.person === null ? ({ his: true } as const) : { person: asked.person };
+  const kept = await answerEvent(env.DB, number, who, asked.state, caller.caller);
+  if (kept === "no-thread" || kept === "no-person") return refuse(404, kept);
+  if (kept === "not-an-event" || kept === "not-on") return refuse(409, kept);
+  return json(200, { thread: { ...thread(kept, caller), event: eventFacetView(kept, caller) } });
+}
+
 /** Every thread with a reminder, soonest first, with today in his zone and whether each is due and since when. */
 async function reminders(env: Bindings): Promise<Response> {
   const today = todayIn(Date.now());
@@ -957,7 +1003,7 @@ export async function handleThreads(request: Request, env: Bindings): Promise<Re
     return handleDistribution(request, url, env, who, (row) => thread(row, who));
   }
   if (url.pathname === "/threads/api/events" || url.pathname.startsWith("/threads/api/events/")) {
-    return handleEvents(request, url, env, who, (row) => thread(row, who));
+    return handleEvents(request, url, env, who, (row) => ({ ...thread(row, who), event: eventFacetView(row, who) }));
   }
   if (url.pathname === "/threads/api/now") return handleNow(request, env, who);
   if (url.pathname === "/threads/api/photo") return handlePhoto(request, env, who);
@@ -994,7 +1040,7 @@ export async function handleThreads(request: Request, env: Bindings): Promise<Re
     const [, number = "", noteId = ""] = ruling;
     return NUMBER_SHAPE.test(number) ? judge(request, Number(number), noteId, env, who) : refuse(404, "no-thread");
   }
-  const route = /^\/threads\/api\/threads\/([^/]+)(?:\/(comments|text|pages|link|people|meeting|attendees|ask|reminder|event|card))?$/.exec(url.pathname);
+  const route = /^\/threads\/api\/threads\/([^/]+)(?:\/(comments|text|pages|link|people|meeting|attendees|ask|reminder|event|answer|card))?$/.exec(url.pathname);
   if (route === null) return json(404, { reason: "not-found" });
   const [, given = "", part] = route;
   const readable = part === undefined || part === "people";
@@ -1017,6 +1063,7 @@ export async function handleThreads(request: Request, env: Bindings): Promise<Re
   if (part === "card") return addCard(request, url, number, env, who);
   if (reading) return show(number, env, who);
   if (part === "comments") return addComment(request, number, env, who);
+  if (part === "answer") return answerFor(request, number, env, who);
   if (who.caller === "member") return refuse(403, "owner-only");
   if (part === "text") return replaceText(request, number, env, who);
   if (part === "pages") return addPage(request, url, number, env, who);

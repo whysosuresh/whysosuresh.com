@@ -659,6 +659,23 @@ describe("events", () => {
     expect(cleared.sent.map((one) => [one.method, one.url, one.body])).toEqual([["POST", `${THREADS}/42/event`, JSON.stringify({ state: null, self: false, goers: [] })]]);
   });
 
+  it("keeps one person's answer, his own unless a person is named, and refuses a word that is no answer", async () => {
+    const done = { status: 200, body: { thread: { ...THREAD, event: facet } } };
+    const { io, sent } = client([done, done, done]);
+    expect(await run(["answer", "42", "applied"], io)).toBe(0);
+    expect(await run(["answer", "42", "skipped", "--person", "4"], io)).toBe(0);
+    expect(await run(["answer", "42", "none", "--person", "4"], io)).toBe(0);
+    expect(sent.map((one) => [one.method, one.url, JSON.parse(one.body ?? "")])).toEqual([
+      ["POST", `${THREADS}/42/answer`, { state: "applied" }],
+      ["POST", `${THREADS}/42/answer`, { state: "skipped", person: 4 }],
+      ["POST", `${THREADS}/42/answer`, { state: null, person: 4 }],
+    ]);
+    for (const args of [["42"], ["42", "went"], ["42", "applied", "--person"], ["42", "applied", "--person", "Kiran"], ["42", "applied", "4"]]) {
+      const refused = client([]);
+      expect([args, await run(["answer", ...args], refused.io), refused.sent.length]).toEqual([args, 2, 0]);
+    }
+  });
+
   it("passes the Worker's refusals through", async () => {
     const missing = client([{ status: 404, body: { reason: "no-thread" } }]);
     expect(await run(["event", "999", "--state", "found"], missing.io)).toBe(1);
@@ -696,7 +713,7 @@ describe("events", () => {
     expect(printed.days.map((day: { key: string; events: { number: number }[]; clashes: number[][]; doubleBooked: unknown[] }) => [day.key, day.events.map((one) => one.number), day.clashes, day.doubleBooked])).toEqual([
       ["2026-12-12", [138, 134], [[138, 134]], [{ who: { number: 4, name: "Kiran" }, events: [138, 134] }]],
     ]);
-    expect(printed.days[0].events[1]).toEqual({ number: 134, title: "Event 134", status: "act", when: at("10:30"), minutes: null, where: null, state: "going", self: true, goers: [{ number: 4, name: "Kiran" }], link: null, closes: null, rank: 1 });
+    expect(printed.days[0].events[1]).toEqual({ number: 134, title: "Event 134", status: "act", when: at("10:30"), minutes: null, where: null, state: "going", self: true, mine: null, goers: [{ number: 4, name: "Kiran", state: null }], link: null, closes: null, rank: 1 });
     expect(printed.undated.map((one: { number: number }) => one.number)).toEqual([144]);
     expect([printed.collection, printed.unset, printed.past, printed.unanswered, printed.truncated]).toEqual([7, body.unset, [], [], false]);
   });

@@ -39,7 +39,7 @@ import { SPACES } from '../spaces.js';
  *   people: number, collections: number, spaces: Readonly<Record<string, number>>, pinned: readonly Kept[],
  *   folded: readonly string[] }} OwnerInput
  * @typedef {{ here: Here, name: string | null, email: string, shared: number, meetings: number,
- *   collections: readonly Kept[], threads: readonly Theirs[], folded: readonly string[] }} MemberInput
+ *   events: number | null, collections: readonly Kept[], threads: readonly Theirs[], folded: readonly string[] }} MemberInput
  * @typedef {{ go: Room, href: string, icon: string, label: string }} MoreRoom
  */
 
@@ -86,7 +86,7 @@ export const MORE_ROOMS = Object.freeze([
 
 /** What the keyboard sheet says a phone holds instead of keys, for him or for a person he invited. @param {boolean} member */
 export function phoneNote(member) {
-  if (member) return 'Phones have no keys: the bar along the bottom holds your threads, your meetings and Find.';
+  if (member) return 'Phones have no keys: the bar along the bottom holds your threads, your meetings, Events when it is shared with you, and Find.';
   return `Phones have no keys: every move is a button on the thread, and the bar along the bottom holds Today, Threads, Find, New and More (${MORE_ROOMS.map((room) => room.label).join(', ')}).`;
 }
 
@@ -173,6 +173,8 @@ export function memberRail(input) {
   const view = here.view;
   const rooms = [room('today', TODAY_PATH, 'inbox', RAIL_WORDS.shared, view === 'today', input.shared)];
   if (input.meetings > 0 || view === 'meetings') rooms.push(room('meetings', MEETINGS_PATH, 'cal', 'Meetings', view === 'meetings', input.meetings));
+  // Events is theirs too while he shares that collection with them, its pill what they haven't applied to.
+  if (input.events !== null) rooms.push({ ...room('events', EVENTS_PATH, 'ticket', 'Events', view === 'events'), badge: input.events > 0 ? { count: input.events, words: eventsWords(input.events) } : null });
   const open = /** @type {readonly Status[]} */ (OPEN);
   /** @type {Row[]} */
   const threads = input.threads

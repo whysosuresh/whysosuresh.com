@@ -3,7 +3,9 @@
 // inbox's command line (tools/inbox/run.ts) all read, so a clash or "to apply" never means two things. A thread is an
 // event exactly when it has a state (migrations/0031_events.sql): where it stands (`found`, not applied; `applied`,
 // the seat not confirmed; `waitlist`; `going`; `skipped`; `went`), whether Suresh goes himself (`self`) and who of us
-// goes besides him (`goers`, people by number). When and where it is is its meeting (site/app/meetings.js); a state is
+// goes besides him (`goers`, people by number). Each of them has their own answer (`mine`, the reader's, null while they
+// haven't said; a goer's `state`), so what needs the reader is theirs alone: the same words serve him and a person he
+// shares his Events collection with, whose event the Worker shapes from where they stand, Suresh among the goers. When and where it is is its meeting (site/app/meetings.js); a state is
 // never a second when. Every day here is a day in his zone (`ZONE` of site/app/reminders.js): the events are where he
 // lives, so a reader abroad still sees the morning they happen in. These are the rules and the words: the room's
 // layout (the days coming, each event's time, a day's lanes of hours, what clashes and who is down for two at once),
@@ -15,19 +17,20 @@ import { dayKey, isDay, lengthWords, startOf } from './meetings.js';
 
 /**
  * @typedef {'found' | 'applied' | 'waitlist' | 'going' | 'skipped' | 'went'} State
- * @typedef {{ number?: number, name: string | null, photo?: string | null }} Goer
- * @typedef {{ state: State, self: boolean, goers: Goer[], link?: string | null, closes?: string | null }} Event
+ * @typedef {'found' | 'applied' | 'waitlist' | 'going' | 'skipped'} Answer
+ * @typedef {{ number?: number, name: string | null, photo?: string | null, owner?: boolean, state?: Answer }} Goer
+ * @typedef {{ state: State, self: boolean, mine?: Answer | null, goers: Goer[], link?: string | null, closes?: string | null }} Event
  * @typedef {{ when: string, minutes: number | null, where: string | null }} When
  * @typedef {{ number: number, title: string | null, status: string, summary?: string | null, meeting: When | null, event: Event | null, rank?: number | null }} EventThread
  * @typedef {{ key: string, events: EventThread[] }} Day
  * @typedef {{ days: Day[], undated: EventThread[], off: EventThread[], past: EventThread[], unanswered: EventThread[] }} Layout
- * @typedef {{ self: true } | { number: number, name: string | null }} Who
+ * @typedef {{ self: true } | { number?: number, name: string | null, owner?: boolean }} Who
  * @typedef {{ who: Who, events: number[] }} DoubleBooking
  * @typedef {{ number: number, lane: number, from: number, to: number, state: State, timed: boolean, lengthKnown: boolean }} Bar
  * @typedef {string | undefined} Locale
  */
 
-/** The Events room's address: his alone, as Distribution's is. */
+/** The Events room's address: his, and whoever's he shares his Events collection with. */
 export const EVENTS_PATH = '/events';
 
 /** Every state an event may be in, in the order the picker offers them. Wire ids: never renamed. */
@@ -45,6 +48,12 @@ export const STATE_NOTES = Object.freeze({
   skipped: 'Not going',
   went: 'Someone went',
 });
+
+/** What one person may answer, in the order their picker offers them. Wire ids: never renamed. */
+export const ANSWERS = /** @type {const} */ (['found', 'applied', 'waitlist', 'going', 'skipped']);
+
+/** An answer as the picker says it. */
+export const ANSWER_WORDS = Object.freeze({ found: 'Not applied yet', applied: 'Applied', waitlist: 'On the waitlist', going: 'Going', skipped: 'Not going' });
 
 /** The states of an event still on: skipped and went are done with, so they never clash. */
 const LIVE = new Set(['found', 'applied', 'waitlist', 'going']);
@@ -75,6 +84,30 @@ export function isState(value) {
 /** Whether a state is still on (not skipped, not went). @param {State} state */
 export function isLive(state) {
   return LIVE.has(state);
+}
+
+/** Whether a value is an answer. @param {unknown} value @returns {value is Answer} */
+export function isAnswer(value) {
+  return typeof value === 'string' && /** @type {readonly string[]} */ (ANSWERS).includes(value);
+}
+
+/**
+ * Where the reader stands on an event: their answer, "not applied" while they haven't said. An event with no answers on
+ * it, as a history line's, reads as its own state.
+ * @param {Event} event @returns {State}
+ */
+export function standing(event) {
+  return event.mine === undefined ? event.state : (event.mine ?? 'found');
+}
+
+/** Whether someone on an event means to be there: anyone but who said they aren't going. @param {Goer} goer */
+function isComing(goer) {
+  return goer.state !== 'skipped';
+}
+
+/** Whether an answer takes the event, rather than waiting on a seat or not going: picked for it, or going. @param {State | undefined} state */
+function takesIt(state) {
+  return state === undefined || state === 'found' || state === 'going';
 }
 
 /** Whether an event is still on: its state is, and its thread isn't done or dropped. @param {EventThread} thread */
@@ -216,17 +249,26 @@ export function clashes(day) {
   return [...groups.values()].filter((numbers) => numbers.length > 1);
 }
 
-/** Who goes to an event, him first when he does, then people by number. @param {Event} event @returns {Who[]} */
-function whoGoes(event) {
+/**
+ * Who is down for an event, the reader first when they are, then the others: those who take it, or with `waiting` those
+ * who applied and have no seat yet. Applying to several at once books nobody twice.
+ * @param {Event} event @param {boolean} [waiting] @returns {Who[]}
+ */
+function whoGoes(event, waiting = false) {
+  const counts = (/** @type {State | undefined} */ state) => (waiting ? state === 'applied' || state === 'waitlist' : takesIt(state));
   /** @type {Who[]} */
-  const who = event.self ? [{ self: true }] : [];
-  for (const goer of event.goers) if (goer.number !== undefined) who.push({ number: goer.number, name: goer.name });
+  const who = event.self && counts(event.mine ?? undefined) ? [{ self: true }] : [];
+  for (const goer of event.goers) {
+    if (isComing(goer) && counts(goer.state)) who.push({ ...(goer.number === undefined ? {} : { number: goer.number }), name: goer.name, ...(goer.owner ? { owner: true } : {}) });
+  }
   return who;
 }
 
-/** One who's key, to match them across events. @param {Who} who */
+/** One who's key, to match them across events: by number, or by name for a reader who is told nobody's. @param {Who} who */
 function whoKey(who) {
-  return 'self' in who ? 'self' : `p${who.number}`;
+  if ('self' in who) return 'self';
+  if (who.owner) return 'owner';
+  return who.number === undefined ? `n${who.name ?? ''}` : `p${who.number}`;
 }
 
 /**
@@ -301,9 +343,9 @@ export function strip(day) {
   return { bars, lanes: Math.max(1, laneEnds.length), from, to };
 }
 
-/** Whether an event needs him: upcoming or undated and not applied, on a thread still open. @param {EventThread} thread */
+/** Whether an event needs the reader: upcoming or undated and not applied to by them, on a thread still open. @param {EventThread} thread */
 function toApply(thread) {
-  return thread.event !== null && thread.event.state === 'found' && thread.status !== 'done' && thread.status !== 'dropped';
+  return thread.event !== null && standing(thread.event) === 'found' && thread.status !== 'done' && thread.status !== 'dropped';
 }
 
 /** Whether a past event needs him to say what came of it, on a thread still open. @param {EventThread} thread */
@@ -312,7 +354,7 @@ function toAnswer(thread) {
 }
 
 /**
- * What needs him: the events coming (or with no date yet) he hasn't applied to, and the past ones nobody answered,
+ * What needs him: the events coming (or with no date yet) the reader hasn't applied to, and the past ones nobody answered,
  * each on a thread still open. The menu's pill is their sum; Today's line says each.
  * @param {Layout} room
  */
@@ -348,32 +390,85 @@ function listed(names) {
 }
 
 /**
- * A clash said as a plan: how many overlap, who takes which, who is down for two at once, and which have nobody:
- * "4 at the same time. You take Agents Day. Kiran takes Testing Club. Nobody yet for Infra Users."
+ * A clash said as a plan: how many overlap, who takes which, who is down for two at once, who applied for which and has
+ * no seat yet, and which have nobody: "4 at the same time. You take Agents Day. Kiran applied for Testing Club. Nobody
+ * yet for Infra Users."
  * @param {Day} day @param {number[]} group the clash, by thread number
  */
 export function planWords(day, group) {
   const events = day.events.filter((thread) => group.includes(thread.number));
-  /** @type {Map<string, { who: Who, names: string[] }>} */
-  const takes = new Map();
+  const names = (/** @type {EventThread[]} */ some) => listed(some.map((thread) => shortTitle(thread.title)));
+  /** @type {Map<string, { who: Who, takes: EventThread[], waits: EventThread[] }>} */
+  const people = new Map();
   for (const thread of events) {
-    for (const who of whoGoes(/** @type {Event} */ (thread.event))) {
-      const entry = takes.get(whoKey(who)) ?? { who, names: [] };
-      entry.names.push(shortTitle(thread.title));
-      takes.set(whoKey(who), entry);
+    for (const which of /** @type {const} */ (['takes', 'waits'])) {
+      for (const who of whoGoes(/** @type {Event} */ (thread.event), which === 'waits')) {
+        const entry = people.get(whoKey(who)) ?? { who, takes: [], waits: [] };
+        entry[which].push(thread);
+        people.set(whoKey(who), entry);
+      }
     }
   }
   const booked = new Map(doubleBooked({ ...day, events }).map((one) => [whoKey(one.who), one.events]));
   const parts = [`${group.length} at the same time.`];
-  for (const [key, { who, names }] of [...takes].sort(([a], [b]) => (a === 'self' ? -1 : b === 'self' ? 1 : a.localeCompare(b, 'en', { numeric: true })))) {
-    const name = 'self' in who ? 'You' : who.name?.trim() || 'Someone';
+  for (const [key, { who, takes, waits }] of [...people].sort(([a], [b]) => (a === 'self' ? -1 : b === 'self' ? 1 : a.localeCompare(b, 'en', { numeric: true })))) {
+    const self = 'self' in who;
+    const name = self ? 'You' : who.name?.trim() || 'Someone';
     const twice = booked.get(key);
-    if (twice === undefined) parts.push(`${name} ${'self' in who ? 'take' : 'takes'} ${listed(names)}.`);
-    else parts.push(`${name} ${'self' in who ? 'are' : 'is'} down for ${listed(events.filter((thread) => twice.includes(thread.number)).map((thread) => shortTitle(thread.title)))} at once.`);
+    if (twice !== undefined) parts.push(`${name} ${self ? 'are' : 'is'} down for ${names(events.filter((thread) => twice.includes(thread.number)))} at once.`);
+    else if (takes.length > 0) parts.push(`${name} ${self ? 'take' : 'takes'} ${names(takes)}.`);
+    if (waits.length > 0) parts.push(`${name} applied for ${names(waits)}.`);
   }
-  const nobody = events.filter((thread) => thread.event !== null && !thread.event.self && thread.event.goers.length === 0);
-  if (nobody.length > 0) parts.push(`Nobody yet for ${listed(nobody.map((thread) => shortTitle(thread.title)))}.`);
+  const nobody = events.filter((thread) => thread.event !== null && !thread.event.self && !thread.event.goers.some(isComing));
+  if (nobody.length > 0) parts.push(`Nobody yet for ${names(nobody)}.`);
   return parts.join(' ');
+}
+
+/** What each answer says of one person, of several, and of the reader. */
+const SAID = Object.freeze({
+  going: ['is going', 'are going', 'you’re going'],
+  applied: ['applied', 'applied', 'you applied'],
+  waitlist: ['is on the waitlist', 'are on the waitlist', 'you’re on the waitlist'],
+  skipped: ['isn’t going', 'aren’t going', 'you’re not going'],
+  found: ['hasn’t applied', 'haven’t applied', 'you haven’t applied'],
+});
+
+/**
+ * Where the others stand, as a row says it, the furthest along first and people with one answer together: "Kiran is
+ * going · Tara and Meera haven't applied". @param {readonly Goer[]} goers
+ */
+export function answersWords(goers) {
+  return /** @type {const} */ (['going', 'applied', 'waitlist', 'skipped', 'found'])
+    .flatMap((state) => {
+      const names = goers.filter((goer) => (goer.state ?? 'found') === state).map((goer) => goer.name?.trim() || 'Someone');
+      return names.length === 0 ? [] : [`${listed(names)} ${SAID[state][names.length === 1 ? 0 : 1]}`];
+    })
+    .join(' · ');
+}
+
+/** The reader's own answer, as the notice that it was kept says it. @param {Answer} state */
+export function ownWords(state) {
+  return SAID[state][2];
+}
+
+/**
+ * Everyone but the reader on an event: those with an answer, then whoever the room is shared with who hasn't said, so
+ * who has applied and who hasn't is always one list. @param {Event} event @param {readonly Goer[]} team @returns {Goer[]}
+ */
+export function others(event, team) {
+  const key = (/** @type {Goer} */ goer) => whoKey({ ...(goer.number === undefined ? {} : { number: goer.number }), name: goer.name, ...(goer.owner ? { owner: true } : {}) });
+  const said = new Set(event.goers.map(key));
+  return [...event.goers, ...team.filter((one) => !said.has(key(one))).map((one) => ({ ...one, state: undefined }))].map((goer) => {
+    const { state, ...who } = goer;
+    return state === undefined ? who : { ...who, state };
+  });
+}
+
+/** Whether the reader applied and waits for a seat. @param {EventThread} thread */
+function isWaiting(thread) {
+  if (thread.event === null) return false;
+  const mine = standing(thread.event);
+  return mine === 'applied' || mine === 'waitlist';
 }
 
 /** How many days the strip above the list shows, today first. */
@@ -399,7 +494,7 @@ export function ahead(room, now) {
 export function headline(room, now, locale) {
   const next = room.days[0]?.events[0];
   const { apply, answer } = needs(room);
-  const waiting = [...room.days.flatMap((day) => day.events), ...room.undated].filter((thread) => thread.event?.state === 'applied' || thread.event?.state === 'waitlist').length;
+  const waiting = [...room.days.flatMap((day) => day.events), ...room.undated].filter(isWaiting).length;
   const when = next?.meeting ? `, ${dayName(room.days[0]?.key ?? '', now, locale)}${isDay(next.meeting.when) ? '' : `, ${timeWords(next.meeting, locale)}`}` : '';
   return [
     next === undefined ? 'Nothing coming up.' : `Next: ${shortTitle(next.title)}${when}.`,
@@ -426,7 +521,7 @@ export function spanWords(meeting, locale) {
 export function rowWords(thread, now, locale) {
   const meeting = thread.meeting;
   const parts = meeting === null ? ['date not known yet'] : [meeting.where ?? '', isDay(meeting.when) ? '' : meeting.minutes === null ? 'no end given' : lengthWords(meeting.minutes)];
-  const closes = thread.event?.state === 'found' ? (thread.event.closes ?? null) : null;
+  const closes = thread.event !== null && standing(thread.event) === 'found' ? (thread.event.closes ?? null) : null;
   if (closes !== null) {
     const today = todayIn(now);
     parts.push(closes < today ? `registration closed ${dayWords(closes, now, locale)}` : closes === today ? 'registration closes today' : `registration closes ${dayWords(closes, now, locale)}`);
@@ -475,7 +570,7 @@ export function glance(room, now, locale) {
   }
   const { apply, answer } = needs(room);
   const coming = [...room.days.flatMap((day) => day.events), ...room.undated];
-  const waiting = coming.filter((thread) => thread.event?.state === 'applied' || thread.event?.state === 'waitlist').length;
+  const waiting = coming.filter(isWaiting).length;
   if (apply > 0) parts.push(`${apply} to apply`);
   if (waiting > 0) parts.push(count(waiting, 'seat') + ' waiting');
   if (answer > 0) parts.push(`${answer} to answer`);
@@ -527,7 +622,7 @@ export function rankWords(rank) {
 
 /** Who goes, as one line: "You, Kiran", "Kiran and Asha", "Nobody yet". @param {Event} event */
 export function goersWords(event) {
-  const names = [...(event.self ? ['You'] : []), ...event.goers.map((goer) => goer.name?.trim() || 'someone')];
+  const names = [...(event.self ? ['You'] : []), ...event.goers.filter(isComing).map((goer) => goer.name?.trim() || 'someone')];
   return names.length === 0 ? 'Nobody yet' : names.join(', ');
 }
 
@@ -560,11 +655,17 @@ function sideWords(value) {
 
 /**
  * An event's line in a thread's history, after who did it: "made it an event: Not applied", "marked the event Going →
- * Went", "set who goes to the event: You, Kiran", "took it off Events". Null for an event that isn't an event's, or
+ * Went", "set who goes to the event: You, Kiran", "took it off Events"; one person's answer, "answered the event for
+ * Kiran: Applied", or without the name when it is their own (`own`). Null for an event that isn't an event's, or
  * data not in the shape the store writes.
  * @param {string} type @param {Record<string, unknown>} data
  */
 export function eventEventWords(type, data) {
+  if (type === 'event-answer') {
+    const whose = typeof data.name === 'string' && !data.own ? ` for ${data.name}` : '';
+    if (data.to === null) return `took back the answer${whose} to the event`;
+    return isAnswer(data.to) ? `answered the event${whose}: ${ANSWER_WORDS[data.to]}` : null;
+  }
   if (type !== 'event-set') return null;
   const from = data.from === null ? null : sideWords(data.from);
   const to = data.to === null ? null : sideWords(data.to);
@@ -581,5 +682,5 @@ export function eventEventWords(type, data) {
 
 /** Whether a thread is an event he goes to himself: what Today's next-meeting card may show beside his meetings. @param {{ event?: Event | null }} thread */
 export function goingMyself(thread) {
-  return thread.event !== null && thread.event !== undefined && thread.event.state === 'going' && thread.event.self;
+  return thread.event !== null && thread.event !== undefined && standing(thread.event) === 'going' && thread.event.self;
 }

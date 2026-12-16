@@ -120,6 +120,7 @@ describe("a good note", () => {
       event_self: 0,
       event_link: null,
       event_closes: null,
+      event_mine: null,
       person_id: expect.any(String),
       meeting_when: null,
       meeting_minutes: null,

@@ -185,6 +185,18 @@ describe("sharing a collection", () => {
   });
 });
 
+describe("the Events collection's Share", () => {
+  it("says it opens the Events room, where everyone on it is seen, and sends them there", () => {
+    const lines = collectionSeesLines(7, true);
+    expect(lines.sees).toContain("They also open the Events page");
+    expect(lines.never).not.toContain("who else it is shared with");
+    expect(collectionSeesLines(7).sees).not.toContain("Events page");
+    const draft = collectionInvitation({ name: "Events", path: "/events", events: true }, { name: "Meera K.", email: "meera@example.com" }, "https://hey.whysosuresh.com");
+    expect(draft.body).toContain("https://hey.whysosuresh.com/events?invite");
+    expect(draft.body).toContain("press I applied");
+  });
+});
+
 describe("a collection's Public switch", () => {
   it("says how many threads strangers read and how many they won't, and gives the link only while on", () => {
     const on = collectionPublicLines("https://hey.whysosuresh.com", { threads: 6, hidden: 2, shareKey: "a".repeat(32) }, true);

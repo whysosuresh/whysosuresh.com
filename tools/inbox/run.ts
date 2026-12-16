@@ -33,7 +33,7 @@
 import { readFileSync } from "node:fs";
 import { LISTS } from "../../site/app/standing.js";
 import { CONTACT_KINDS } from "../../site/app/contacts.js";
-import { STATES, clashes, doubleBooked, glance, isState, layout, needs, type EventThread } from "../../site/app/events.js";
+import { ANSWERS, STATES, clashes, doubleBooked, glance, isAnswer, isState, layout, needs, type EventThread } from "../../site/app/events.js";
 
 /** The threads' host, where the calls go (site/hosts.js). */
 export const ORIGIN = "https://hey.whysosuresh.com";
@@ -139,6 +139,10 @@ export const USAGE = `Usage: inbox <verb> [arguments]
                                   last day it is open, which the Events room shows as his next step; never
                                   moves the thread, so keep its status in step yourself
   event <number> --clear          the thread is no event, and nobody goes
+  answer <number> <${ANSWERS.join("|")}|none> [--person <number>]
+                                  where one person stands on an event, Suresh's own unless --person names one of
+                                  ours: skipped is not going, none takes the answer back; the event's state
+                                  follows everyone's, and one skipped or gone to takes none
   events                          the Events room as one JSON line: today, the Events collection's number, the
                                   days coming with each event and the day's clashes and doubleBooked, undated,
                                   off (coming, but skipped or on a closed thread),
@@ -557,6 +561,17 @@ async function event(io: Io, secret: string, args: readonly string[]): Promise<n
   return send({ state: keptState, self: self ?? (now !== null && now.self === true), goers: keptGoers, ...registration });
 }
 
+/** Where one person stands on an event: his own answer, or with --person one of ours by number; `none` takes it back. */
+async function answerFor(io: Io, secret: string, args: readonly string[]): Promise<number> {
+  const [given, said, ...rest] = args;
+  const number = numberOf("answer", given);
+  if (said !== "none" && !isAnswer(said)) throw new Usage(`answer takes a thread's number and one of ${ANSWERS.join(", ")} or none`);
+  const person = rest.length === 2 && rest[0] === "--person" && NUMBER_SHAPE.test(rest[1] ?? "") ? Number(rest[1]) : null;
+  if (rest.length > 0 && person === null) throw new Usage("answer takes nothing more than --person and a person's number");
+  const body = { state: said === "none" ? null : said, ...(person === null ? {} : { person }) };
+  return report(io, "answer", await call(io, secret, `${THREADS}/${number}/answer`, { method: "POST", body: JSON.stringify(body) }), "thread");
+}
+
 /** An event as `events` prints it: enough to report on and act on, by number. */
 function eventLine(thread: EventThread): Record<string, unknown> {
   return {
@@ -568,7 +583,8 @@ function eventLine(thread: EventThread): Record<string, unknown> {
     where: thread.meeting?.where ?? null,
     state: thread.event?.state ?? null,
     self: thread.event?.self ?? false,
-    goers: (thread.event?.goers ?? []).map((goer) => ({ number: goer.number ?? null, name: goer.name })),
+    mine: thread.event?.mine ?? null,
+    goers: (thread.event?.goers ?? []).map((goer) => ({ number: goer.number ?? null, name: goer.name, state: goer.state ?? null })),
     link: thread.event?.link ?? null,
     closes: thread.event?.closes ?? null,
     rank: thread.rank ?? null,
@@ -594,6 +610,7 @@ async function events(io: Io, secret: string, args: readonly string[]): Promise<
       past: room.past.map(eventLine),
       unanswered: room.unanswered.map((thread) => thread.number),
       unset: answer.body.unset ?? [],
+      team: answer.body.team ?? [],
       truncated: answer.body.truncated === true,
     }),
   );
@@ -1024,6 +1041,7 @@ export async function run(argv: readonly string[], io: Io): Promise<number> {
     if (verb === "remind") return await remind(io, secret, args);
     if (verb === "reminders") return await reminders(io, secret, args);
     if (verb === "event") return await event(io, secret, args);
+    if (verb === "answer") return await answerFor(io, secret, args);
     if (verb === "events") return await events(io, secret, args);
     if (verb === "people") return await people(io, secret, args);
     if (verb === "person") return await person(io, secret, args);

@@ -116,6 +116,7 @@ export const MEMBER_SHEET = Object.freeze([
     rows: [
       { keys: 'M', label: 'Comment' },
       { keys: '⌘↵', label: 'Send the comment' },
+      { keys: 'Z', label: 'Undo the last change, in Events' },
       { keys: '?', label: 'These keys' },
     ],
   },
@@ -123,7 +124,7 @@ export const MEMBER_SHEET = Object.freeze([
 
 /** The commands an invited person's page answers; every other key does nothing there. */
 /** @type {ReadonlySet<Command>} */
-export const MEMBER_COMMANDS = new Set(/** @type {Command[]} */ (['next', 'prev', 'open', 'back', 'find', 'comment', 'keys']));
+export const MEMBER_COMMANDS = new Set(/** @type {Command[]} */ (['next', 'prev', 'open', 'back', 'find', 'comment', 'undo', 'keys']));
 
 /**
  * What a key press asks for, or null for a key that does nothing here. ⌘K (Ctrl+K elsewhere) is find; every
