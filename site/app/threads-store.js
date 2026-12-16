@@ -530,7 +530,8 @@ export async function remind(number, change) {
  * Sets a thread's event whole (where it stands, whether he goes, who of us goes: a person by number, someone new by a
  * name), or clears it with null; answers the thread as it now is.
  * @param {number} number
- * @param {{ state: import('./events.js').State, self: boolean, goers: (number | { name: string })[] } | null} event
+ * Where he registers and its last day stay as they are unless given.
+ * @param {{ state: import('./events.js').State, self: boolean, goers: (number | { name: string })[], link?: string | null, closes?: string | null } | null} event
  * @returns {Promise<Thread>}
  */
 export async function setEvent(number, event) {

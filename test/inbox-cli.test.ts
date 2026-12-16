@@ -633,6 +633,17 @@ describe("events", () => {
     expect(out.map((line) => JSON.parse(line).event)).toEqual([facet, facet, facet, facet]);
   });
 
+  it("sends where he registers and its last day only when given, null to take one off", async () => {
+    const shown = { status: 200, body: { thread: { ...THREAD, event: facet } } };
+    const { io, sent } = client([shown, shown, shown, shown]);
+    expect(await run(["event", "42", "--link", "https://example.com/register", "--closes", "2026-12-23"], io)).toBe(0);
+    expect(await run(["event", "42", "--no-link", "--no-closes"], io)).toBe(0);
+    expect(sent.filter((one) => one.method === "POST").map((one) => JSON.parse(one.body ?? ""))).toEqual([
+      { state: "applied", self: true, goers: [4], link: "https://example.com/register", closes: "2026-12-23" },
+      { state: "applied", self: true, goers: [4], link: null, closes: null },
+    ]);
+  });
+
   it("needs a state on a thread that isn't an event yet, sending nothing more, and clears one in one call", async () => {
     const none = client([{ status: 200, body: { thread: { ...THREAD, event: null } } }]);
     expect(await run(["event", "42", "--me"], none.io)).toBe(2);
@@ -685,7 +696,7 @@ describe("events", () => {
     expect(printed.days.map((day: { key: string; events: { number: number }[]; clashes: number[][]; doubleBooked: unknown[] }) => [day.key, day.events.map((one) => one.number), day.clashes, day.doubleBooked])).toEqual([
       ["2026-12-12", [138, 134], [[138, 134]], [{ who: { number: 4, name: "Kiran" }, events: [138, 134] }]],
     ]);
-    expect(printed.days[0].events[1]).toEqual({ number: 134, title: "Event 134", status: "act", when: at("10:30"), minutes: null, where: null, state: "going", self: true, goers: [{ number: 4, name: "Kiran" }], rank: 1 });
+    expect(printed.days[0].events[1]).toEqual({ number: 134, title: "Event 134", status: "act", when: at("10:30"), minutes: null, where: null, state: "going", self: true, goers: [{ number: 4, name: "Kiran" }], link: null, closes: null, rank: 1 });
     expect(printed.undated.map((one: { number: number }) => one.number)).toEqual([144]);
     expect([printed.collection, printed.unset, printed.past, printed.unanswered, printed.truncated]).toEqual([7, body.unset, [], [], false]);
   });
@@ -700,6 +711,10 @@ describe("events", () => {
     [["event", "42", "--goer-new", " "]],
     [["event", "42", "--goer", "4", "--no-goers"]],
     [["event", "42", "--clear", "now"]],
+    [["event", "42", "--link", "http://example.com"]],
+    [["event", "42", "--link", "https://example.com", "--no-link"]],
+    [["event", "42", "--closes", "Wednesday"]],
+    [["event", "42", "--no-closes", "--closes", "2026-12-23"]],
     [["event", "x", "--clear"]],
     [["events", "--upcoming"]],
   ])("is a usage error for %j, sending nothing", async (argv) => {

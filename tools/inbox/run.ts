@@ -129,16 +129,19 @@ export const USAGE = `Usage: inbox <verb> [arguments]
                                   number, title, status, reminder ({start, on, every}), due and dueSince; a
                                   dropped thread's is never due
   event <number> [--state <${STATES.join("|")}>] [--me | --not-me] [--goer <person number>]...
-                [--goer-new <name>]... [--no-goers]
+                [--goer-new <name>]... [--no-goers] [--link <https address> | --no-link]
+                [--closes <YYYY-MM-DD> | --no-closes]
                                   the thread is an event: where it stands (found is not applied yet, applied is
                                   a seat not confirmed), whether Suresh goes himself, and who of us goes (each
                                   --goer a person by number, --goer-new someone People doesn't hold, always a
                                   new person); what isn't given is kept from the thread as it stands, and any
-                                  goer flag replaces who goes; never moves the thread, so keep its status in
-                                  step yourself
+                                  goer flag replaces who goes; --link is where he registers and --closes the
+                                  last day it is open, which the Events room shows as his next step; never
+                                  moves the thread, so keep its status in step yourself
   event <number> --clear          the thread is no event, and nobody goes
   events                          the Events room as one JSON line: today, the Events collection's number, the
                                   days coming with each event and the day's clashes and doubleBooked, undated,
+                                  off (coming, but skipped or on a closed thread),
                                   past (90 days), unanswered, unset (threads in Events with no state), needs
                                   (to apply, to answer) and the room's glance line
   attendees <number> (--add <person number> | --new <name> | --remove <person number>)...
@@ -514,6 +517,8 @@ async function event(io: Io, secret: string, args: readonly string[]): Promise<n
   let state: string | null = null;
   let self: boolean | null = null;
   let goers: unknown[] | null = null;
+  // Where he registers and its last day: sent only when given, since the Worker keeps the ones left out.
+  const registration: { link?: string | null; closes?: string | null } = {};
   for (let i = 0; i < rest.length; i += 1) {
     const flag = rest[i] ?? "";
     if (flag === "--me" || flag === "--not-me") {
@@ -525,16 +530,22 @@ async function event(io: Io, secret: string, args: readonly string[]): Promise<n
       goers = goers ?? [];
       continue;
     }
+    if ((flag === "--no-link" && registration.link === undefined) || (flag === "--no-closes" && registration.closes === undefined)) {
+      registration[flag === "--no-link" ? "link" : "closes"] = null;
+      continue;
+    }
     const value = rest[i + 1];
     i += 1;
     if (flag === "--state" && state === null && value !== undefined && isState(value)) state = value;
     else if (flag === "--goer" && value !== undefined && NUMBER_SHAPE.test(value)) goers = [...(goers ?? []), Number(value)];
     else if (flag === "--goer-new" && value !== undefined && value.trim() !== "") goers = [...(goers ?? []), { name: value }];
+    else if (flag === "--link" && registration.link === undefined && value !== undefined && value.startsWith("https://")) registration.link = value;
+    else if (flag === "--closes" && registration.closes === undefined && value !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(value)) registration.closes = value;
     else throw new Usage(`event: unknown, repeated or malformed flag at ${flag} (a state is one of ${STATES.join(", ")})`);
   }
   if (rest.includes("--no-goers") && rest.some((flag) => flag === "--goer" || flag === "--goer-new")) throw new Usage("event: --no-goers can't go with --goer or --goer-new");
-  if (state === null && self === null && goers === null) {
-    throw new Usage("event takes a thread's number and --state, --me, --not-me, --goer, --goer-new or --no-goers, or --clear");
+  if (state === null && self === null && goers === null && Object.keys(registration).length === 0) {
+    throw new Usage("event takes a thread's number and --state, --me, --not-me, --goer, --goer-new, --no-goers, --link, --no-link, --closes or --no-closes, or --clear");
   }
   // What isn't given is the thread's own, read now.
   const shown = await call(io, secret, `${THREADS}/${number}`, { method: "GET" });
@@ -543,7 +554,7 @@ async function event(io: Io, secret: string, args: readonly string[]): Promise<n
   const keptState = state ?? (now !== null && typeof now.state === "string" ? now.state : null);
   if (keptState === null) throw new Usage(`event: #${number} isn't an event yet, so it needs --state`);
   const keptGoers = goers ?? (now !== null && Array.isArray(now.goers) ? (now.goers as Goer[]).map((goer) => goer.number) : []);
-  return send({ state: keptState, self: self ?? (now !== null && now.self === true), goers: keptGoers });
+  return send({ state: keptState, self: self ?? (now !== null && now.self === true), goers: keptGoers, ...registration });
 }
 
 /** An event as `events` prints it: enough to report on and act on, by number. */
@@ -558,6 +569,8 @@ function eventLine(thread: EventThread): Record<string, unknown> {
     state: thread.event?.state ?? null,
     self: thread.event?.self ?? false,
     goers: (thread.event?.goers ?? []).map((goer) => ({ number: goer.number ?? null, name: goer.name })),
+    link: thread.event?.link ?? null,
+    closes: thread.event?.closes ?? null,
     rank: thread.rank ?? null,
   };
 }
@@ -577,6 +590,7 @@ async function events(io: Io, secret: string, args: readonly string[]): Promise<
       needs: needs(room),
       days: room.days.map((day) => ({ key: day.key, events: day.events.map(eventLine), clashes: clashes(day), doubleBooked: doubleBooked(day) })),
       undated: room.undated.map(eventLine),
+      off: room.off.map(eventLine),
       past: room.past.map(eventLine),
       unanswered: room.unanswered.map((thread) => thread.number),
       unset: answer.body.unset ?? [],

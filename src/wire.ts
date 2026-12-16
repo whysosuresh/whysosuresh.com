@@ -361,19 +361,36 @@ export function readAttendee(value: unknown): { readonly add: Attendee } | { rea
  * The largest event write: up to `MAX_GOERS` people, each possibly someone new by a name of up to `MAX_PERSON_NAME`
  * characters, three bytes each in Telugu, which a move's 1 KiB can't hold.
  */
-export const MAX_EVENT_BYTES = 4 * 1024;
+export const MAX_EVENT_BYTES = 6 * 1024;
+
+/** The longest registration address kept, in characters. */
+const MAX_EVENT_LINK = 1000;
+
+/** A registration address as the call gives it: https, with no sign-in in it, at most `MAX_EVENT_LINK`; null otherwise. */
+function eventLink(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > MAX_EVENT_LINK || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  return url.protocol === "https:" && url.username === "" && url.password === "" ? url.href : null;
+}
 
 /**
  * An event as the call sets it, the whole of it at once: `{"state", "self", "goers"}`, the state one of
  * site/app/events.js's, `self` whether Suresh goes himself, and `goers` who of us goes besides him, each a person's
  * number or `{"name"}` for someone People doesn't hold yet (always someone new), at most `MAX_GOERS`, nobody twice.
- * `{"state": null, "self": false, "goers": []}` clears it. Null for anything else.
+ * `{"state": null, "self": false, "goers": []}` clears it. An event may also name where he registers (`link`, https) and
+ * the last day that is open (`closes`), each null to take it off; one left out stays as it is, so a page that knows
+ * nothing of them never wipes them. Null for anything else.
  */
 export function readEvent(value: unknown): { readonly event: EventFacet | null } | null {
-  const fields = exactly(value, ["goers", "self", "state"]);
+  if (typeof value !== "object" || value === null) return null;
+  const { link, closes, ...rest } = value as Record<string, unknown>;
+  const fields = exactly(rest, ["goers", "self", "state"]);
   if (fields === null || typeof fields.self !== "boolean" || !Array.isArray(fields.goers)) return null;
   const given: readonly unknown[] = fields.goers;
-  if (fields.state === null) return !fields.self && given.length === 0 ? { event: null } : null;
+  if (fields.state === null) return !fields.self && given.length === 0 && link === undefined && closes === undefined ? { event: null } : null;
+  const at = link === undefined || link === null ? link : eventLink(link);
+  const until = closes === undefined || closes === null ? closes : dayOf(closes);
+  if ((at === null && link !== null) || (until === null && closes !== null)) return null;
   if (!isState(fields.state) || given.length > MAX_GOERS) return null;
   const goers: Attendee[] = [];
   const numbers = new Set<number>();
@@ -389,7 +406,7 @@ export function readEvent(value: unknown): { readonly event: EventFacet | null }
     if (name === null) return null;
     goers.push({ name });
   }
-  return { event: { state: fields.state, self: fields.self, goers } };
+  return { event: { state: fields.state, self: fields.self, goers, ...(at === undefined ? {} : { link: at }), ...(until === undefined ? {} : { closes: until }) } };
 }
 
 /** A change to a thread's reminder: set (or, null, cleared), moved for one time (Later), or marked done for the day it was due. */
