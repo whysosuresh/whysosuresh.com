@@ -72,7 +72,7 @@ describe("the keys", () => {
       const command = commandFor(press(key === "?" ? "?" : key.toLowerCase()));
       expect([key, command !== null && MEMBER_COMMANDS.has(command)]).toEqual([key, true]);
     }
-    for (const owners of ["act", "discuss", "drop", "done", "reopen", "space", "undo", "edit", "reply", "new", "share", "tab-pending", "tab-done", "keep", "search"] as const) {
+    for (const owners of ["act", "discuss", "drop", "done", "reopen", "space", "edit", "reply", "new", "share", "tab-pending", "tab-done", "keep", "search"] as const) {
       expect(MEMBER_COMMANDS.has(owners)).toBe(false);
     }
   });

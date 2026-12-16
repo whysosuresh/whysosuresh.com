@@ -193,7 +193,7 @@ describe("who gets in", () => {
 
   it("admits an invited person as themselves", async () => {
     await invite(await thread(), MEERA);
-    expect(await answer(await call("/me", { as: { email: "MEERA@example.com" } }))).toEqual({ caller: "member", email: MEERA, name: "Meera", ownerPhoto: null, photo: null });
+    expect(await answer(await call("/me", { as: { email: "MEERA@example.com" } }))).toEqual({ caller: "member", email: MEERA, name: "Meera", ownerPhoto: null, photo: null, events: false });
     expect(await answer(await call("/me"))).toEqual({ caller: "owner", email: OWNER, ownerPhoto: null });
     expect(await answer(await call("/me", { as: "sync" }))).toEqual({ caller: "sync", email: null, ownerPhoto: null });
   });

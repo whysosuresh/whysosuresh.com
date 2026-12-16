@@ -97,7 +97,7 @@
  *   reminder?: import('./reminders.js').Reminder | null, event?: import('./events.js').Event | null
  * }} Thread
  * @typedef {{ today: string, collection: number | null, events: (Thread & { rank: number | null })[], truncated: boolean,
- *   unset: { number: number, title: string | null }[] }} EventsRoom
+ *   unset: { number: number, title: string | null }[], team?: import('./events.js').Goer[] }} EventsRoom
  * @typedef {'draft' | 'open' | 'closed'} AskState
  * @typedef {{ slug: string, state: AskState } | { number?: number, slug: string, title: string | null }} AskMark
  *   What a thread says about asks: on an ask's own thread its slug and state; on a response thread the ask it answers
@@ -142,7 +142,7 @@
  * @typedef {{ name: string } | { email: string } | { note: string }} PersonChange
  * @typedef {{ threads: Thread[], people: Someone[], collections: Collection[] }} Found
  * @typedef {{ people: Person[], invitedCount: number }} People
- * @typedef {{ caller: 'owner' | 'sync' | 'member', email: string | null, name?: string | null, ownerPhoto?: string | null, photo?: string | null }} Me
+ * @typedef {{ caller: 'owner' | 'sync' | 'member', email: string | null, name?: string | null, ownerPhoto?: string | null, photo?: string | null, events?: boolean }} Me
  * @typedef {{ number: number, title: string | null, stamp: string | null }} CardDue
  * @typedef {{ id: number, at: string, actor: 'owner' | 'sync' | 'visitor' | 'import' | string, type: string, data: Record<string, unknown> }} Event
  * @typedef {{ thread: Thread, page: Page | null, people: Person[], comments: Comment[], events: Event[], truncated: boolean, answeredBy?: Answerer[], collections?: KeptIn[] }} Shown
@@ -537,6 +537,16 @@ export async function remind(number, change) {
 export async function setEvent(number, event) {
   const body = event ?? { state: null, self: false, goers: [] };
   return /** @type {{ thread: Thread }} */ (await post(`/threads/${number}/event`, body)).thread;
+}
+
+/**
+ * Keeps one person's answer to an event, the caller's own unless `person` names one of ours (his alone to give), null
+ * taking it back; answers the thread with its event.
+ * @param {number} number @param {import('./events.js').Answer | null} state @param {number | null} [person]
+ * @returns {Promise<Thread>}
+ */
+export async function answerEvent(number, state, person = null) {
+  return /** @type {{ thread: Thread }} */ (await post(`/threads/${number}/answer`, person === null ? { state } : { state, person })).thread;
 }
 
 /** The Events room: his pick of each event, and the threads in Events with no state yet. @returns {Promise<EventsRoom>} */

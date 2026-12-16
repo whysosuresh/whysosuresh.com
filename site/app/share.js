@@ -103,11 +103,11 @@ export function invitation(thread, person, origin) {
  * never who else it is shared with.
  * @param {number} threads how many threads it holds now
  */
-export function collectionSeesLines(threads) {
+export function collectionSeesLines(threads, events = false) {
   const held = threads === 0 ? 'no threads yet' : `${threads} thread${threads === 1 ? '' : 's'} now`;
   return {
-    sees: `every thread in it (${held}) and every one you add later, each as an invited person reads a thread, and can comment on each.`,
-    never: 'who else it is shared with, its rule, your Only me notes, a visitor\'s email, or your other threads and collections.',
+    sees: `every thread in it (${held}) and every one you add later, each as an invited person reads a thread, and can comment on each.${events ? ' They also open the Events page: where you and everyone it is shared with stand on each event, and they set their own answer.' : ''}`,
+    never: `${events ? '' : 'who else it is shared with, '}its rule, your Only me notes, a visitor's email, or your other threads and collections.`,
   };
 }
 
@@ -121,13 +121,21 @@ export function collectionSeatsLine(count) {
 
 /**
  * The invitation to a collection, as a draft for his Gmail: to the person, about the collection, with its `?invite` link.
- * @param {{ name: string, path: string }} collection
+ * The Events collection's opens the Events room, and says what to do there.
+ * @param {{ name: string, path: string, events?: boolean }} collection
  * @param {{ name: string, email: string }} person
  * @param {string} origin the site's own origin
  * @returns {{ to: string, subject: string, body: string }}
  */
 export function collectionInvitation(collection, person, origin) {
   const first = person.name.trim().split(/\s+/)[0] || 'there';
+  if (collection.events) {
+    return {
+      to: person.email,
+      subject: 'Events we might go to',
+      body: `Hi ${first},\n\nHere are the events we might go to, on my site.\n\n${origin}${collection.path}?invite\n\nOpen the link and type this address. Cloudflare emails you a code to sign in; one code lasts a week on that device. Register for the ones you want from there, then press I applied, so we each see who has applied and who is going.\n\nSuresh`,
+    };
+  }
   return {
     to: person.email,
     subject: collection.name,

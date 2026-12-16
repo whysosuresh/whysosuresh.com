@@ -56,6 +56,7 @@ function member(given: Partial<MemberInput> = {}): MemberInput {
     email: "meera@example.com",
     shared: 5,
     meetings: 0,
+    events: null,
     collections: [{ number: 1, name: "Every screen", threads: 6, href: "/collections/1-every-screen" }],
     threads: [
       { number: 17, status: "act", title: "The pricing tiers, drafted", href: "/threads/17-the-pricing-tiers-drafted" },
@@ -186,6 +187,12 @@ describe("an invited person's menu", () => {
     expect(memberRail(member({ meetings: 0, here: { ...HERE, view: "meetings" } })).groups[0]?.[1]).toMatchObject({ label: "Meetings", count: 0, current: true });
   });
 
+  it("shows Events only while he shares it with them, with what they haven't applied to", () => {
+    expect(labels(memberRail(member({ events: 0 })).groups.flat())).toEqual(["Shared with you", "Events"]);
+    expect(memberRail(member({ events: 0 })).groups[0]?.[1]).toMatchObject({ id: "events", href: "/events", badge: null });
+    expect(memberRail(member({ events: 3, here: { ...HERE, view: "events" } })).groups[0]?.[1]).toMatchObject({ current: true, badge: { count: 3 } });
+  });
+
   it("draws no section that has nothing in it", () => {
     const open = member().threads.filter((thread) => thread.status === "act");
     expect(memberRail(member({ collections: [] })).sections.map((section) => section.id)).toEqual(["threads"]);
@@ -262,7 +269,7 @@ describe("the phone's More", () => {
     expect(phoneNote(false)).toBe(
       "Phones have no keys: every move is a button on the thread, and the bar along the bottom holds Today, Threads, Find, New and More (Distribution, Events, Meetings, Asks, People, Journal, Collections).",
     );
-    expect(phoneNote(true)).toBe("Phones have no keys: the bar along the bottom holds your threads, your meetings and Find.");
+    expect(phoneNote(true)).toBe("Phones have no keys: the bar along the bottom holds your threads, your meetings, Events when it is shared with you, and Find.");
   });
 
   it("puts every room of his menu but Today and Threads under More", () => {

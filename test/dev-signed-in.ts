@@ -64,7 +64,8 @@
 // top of each other (one he is going to, two that Kiran is down for at once, both with where he registers, one closing the day before), a seat applied for and one waitlisted
 // later, a day with no time beside a timed event, an evening clash that Tara is down for twice, an event with no date
 // yet, a past one he went to (with what came of it), one skipped and one nobody answered, a thread filed there with no
-// state, and an event shared with the guest, so `--member` shows that none of it reaches them. Nothing here is deployed or reaches Cloudflare: the harness refuses every outside request but Access's
+// state, the collection shared with the guest and Asha, who each answered some, so `--member` opens the room from the
+// guest's side, and an event shared with the guest on its own, which the room never shows them. Nothing here is deployed or reaches Cloudflare: the harness refuses every outside request but Access's
 // played keys.
 
 import { readFileSync } from "node:fs";
@@ -786,7 +787,19 @@ async function seedEvents(): Promise<void> {
   // Filed in Events by its title, with no state: the room asks about it.
   const unset = await make("event:seed-unset", "Event: Design systems talk", "received");
   for (const thread of [ai, cloud, infra, qa, agents, conf, summit, talks, founders, hack, unset, went, skipped, unanswered]) await keep(thread);
-  // One shared with the guest, so `--member` shows nothing of an event reaches them.
+  // The room shared with the guest and Asha, each with an answer of their own, so `--member` shows it from their side.
+  const person = async (path: string, email: string, body: unknown): Promise<void> => {
+    const claims = email === "" ? harness.access.ownerClaims() : harness.access.memberClaims(email);
+    const response = await harness.fetch(`${THREADS}/threads/api${path}`, { method: "POST", headers: { "Content-Type": "application/json", Origin: THREADS, "Cf-Access-Jwt-Assertion": harness.access.token(claims) }, body: new TextEncoder().encode(JSON.stringify(body)) });
+    if (!response.ok) throw new Error(`seeding ${path} answered ${response.status}`);
+  };
+  const guest = member ?? "meera@example.com";
+  await person(`/collections/${events}/people`, "", { add: { email: guest, name: "Meera" } });
+  await person(`/collections/${events}/people`, "", { add: { email: "asha@example.com", name: "Asha" } });
+  await person(`/threads/${agents}/answer`, guest, { state: "going" });
+  await person(`/threads/${cloud}/answer`, guest, { state: "applied" });
+  await person(`/threads/${qa}/answer`, "asha@example.com", { state: "skipped" });
+  // One shared with the guest on its own, outside the room, so `--member` shows nothing of that event reaches them.
   const shared = await make("event:seed-shared", "Event: Community breakfast", "act");
   await when(shared, at(5, "08:30"), 90, "Banjara Hills");
   await set(shared, "going", true, [kiranNumber]);

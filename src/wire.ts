@@ -409,6 +409,22 @@ export function readEvent(value: unknown): { readonly event: EventFacet | null }
   return { event: { state: fields.state, self: fields.self, goers, ...(at === undefined ? {} : { link: at }), ...(until === undefined ? {} : { closes: until }) } };
 }
 
+/** What one person may answer about an event: where they stand, `skipped` being not going, null taking it back. */
+export type EventAnswer = "found" | "applied" | "waitlist" | "going" | "skipped";
+
+/**
+ * One person's answer to an event as the call gives it: `{"state"}` for the caller's own, with `"person"`, a number,
+ * for one of us. `went` is said of the whole event, never by one person. Null for anything else.
+ */
+export function readAnswer(value: unknown): { readonly state: EventAnswer | null; readonly person: number | null } | null {
+  const fields = exactly(value, ["state"]) ?? exactly(value, ["person", "state"]);
+  if (fields === null) return null;
+  const { state, person } = fields;
+  if (state !== null && (!isState(state) || state === "went")) return null;
+  if (person !== undefined && !isPersonNumber(person)) return null;
+  return { state, person: person ?? null };
+}
+
 /** A change to a thread's reminder: set (or, null, cleared), moved for one time (Later), or marked done for the day it was due. */
 export type ReminderChange = { readonly set: Series | null } | { readonly snooze: string } | { readonly done: string };
 
