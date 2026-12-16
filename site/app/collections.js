@@ -52,6 +52,11 @@ export function threadsLine(n) {
   return `${n} ${n === 1 ? 'thread' : 'threads'}`;
 }
 
+/** The fold under a collection's open threads: "1 done or dropped", "8 done or dropped". @param {number} n */
+export function closedLine(n) {
+  return `${n} done or dropped`;
+}
+
 /**
  * A row's line under a collection's name: how many threads, and its rule when it has one.
  * @param {Known} collection
