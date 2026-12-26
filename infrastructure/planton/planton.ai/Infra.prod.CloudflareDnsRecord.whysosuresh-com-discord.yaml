@@ -1,0 +1,27 @@
+# Discord's domain check: proves to Discord that whysosuresh.com is Suresh's, so his Discord profile shows the
+# domain as a connected account (User Settings, Connections, "Connect your Domain"). Discord reads this TXT
+# once when "Verify" is pressed; removing it later may drop the connection. The value is Discord's, given in
+# that dialog, and public by nature (anyone can read it from DNS).
+#
+#   planton apply -f Infra.prod.CloudflareDnsRecord.whysosuresh-com-discord.yaml --instance planton.ai --org why-so-suresh
+apiVersion: cloudflare.planton.dev/v1alpha1
+kind: CloudflareDnsRecord
+metadata:
+  name: whysosuresh-com-discord
+  org: why-so-suresh
+  env: prod
+  annotations:
+    planton.dev/provisioner: tofu
+spec:
+  zoneId:
+    valueFrom:
+      kind: CloudflareDnsZone
+      env: prod # Planton stores the environment it resolved; writing it keeps `planton diff` exact
+      name: whysosuresh-com
+      fieldPath: status.outputs.zone_id
+  name: _discord.whysosuresh.com
+  type: TXT
+  content:
+    value: dh=729f2d74337719088a1bfe3279a8b12d746d7823
+  ttl: 1 # automatic, which Cloudflare answers as 300
+  comment: Discord domain connection
