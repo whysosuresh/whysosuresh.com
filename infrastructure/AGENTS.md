@@ -9,6 +9,6 @@ What whysosuresh.com runs on, declared as files and operated by Planton (`planto
 - **Every YAML file explains itself.** A leading comment says why it exists and the command that applies it; a non-obvious choice gets a comment on its line.
 - **Names are permanent.** Organization, environment, connection and secret slugs are identities; propose a new one with its consequence before applying it.
 - **No secret value in any file, command line or chat.** A value goes from the clipboard into Planton through standard input (`pbpaste | planton secret set <slug> --string ...`), and its copy for people lives in the owner's password manager.
-- **The CLI acts as the organization's owner.** Its active account may be another; pass `--account <owner's email>` (or `PLANTON_ACCOUNT`) on each command rather than switching the active account.
+- **The CLI acts as Suresh's own Planton account,** the one it has active, a member of the organization with the right to apply. No `--account` or `PLANTON_ACCOUNT` on any command: the second account that once owned the organization is retired (his word of 2026-12-26). If a command is refused for access, say so and stop; never switch accounts to get around it.
 - **Never touch the zone's TXT records `_atproto` and `_dmarc`.** The Planton token can edit DNS; nothing applied here may change those two.
 - **Nothing private in any file:** this repository is public.

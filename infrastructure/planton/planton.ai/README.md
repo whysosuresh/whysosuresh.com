@@ -2,10 +2,9 @@
 
 Everything applied to Planton production (`planton.ai`), all of it in organization `why-so-suresh`. This folder is the runbook: applying its rows in order, from this folder, rebuilds the organization. The charter and the naming law are in [`../../README.md`](../../README.md).
 
-Every command names its instance and organization, because the CLI's saved context may be another one, and acts as the organization's owner, because the CLI's active account may be another one (zsh doesn't split an unquoted variable into words, so write the flags out or use `${=O}`):
+Every command names its instance and organization, because the CLI's saved context may be another one, and runs as the CLI's active account, Suresh's own, with no `PLANTON_ACCOUNT` (the second account that once owned the organization is retired, 2026-12-26). zsh doesn't split an unquoted variable into words, so write the flags out or use `${=O}`:
 
 ```bash
-export PLANTON_ACCOUNT=<the owner's Planton email>   # one command's account, without switching the active one
 O="--instance planton.ai --org why-so-suresh"
 ```
 
